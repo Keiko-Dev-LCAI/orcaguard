@@ -81,7 +81,7 @@
   "wallet_warning_title": "🚨 Senden Sie niemals per DM an eine Adresse",
   "wallet_warning_p": "Wenn Ihnen jemand eine Wallet-Adresse in Discord-, Telegram- oder Twitter-DMs sendet und Sie auffordert, ihnen Kryptowährungen zu senden, handelt es sich um einen Betrug. Seriöse Projekte fordern Sie niemals dazu auf, Geld zu senden, um eine Transaktion zu bestätigen, eine Belohnung zu erhalten oder Ihr Konto zu entsperren.",
   "audit_title": "🔐 Wallet-Audit",
-  "audit_sub": "Verbinden Sie Ihr Wallet für einen sofortigen Gesundheitscheck – Netzwerk, Guthaben und einen Hygienebericht. Nichts wird irgendwo gespeichert oder versendet. Alle Prüfungen laufen direkt über Ihren Browser.",
+  "audit_sub": "Verbinden Sie Ihr Wallet für einen sofortigen Gesundheitscheck – Netzwerk, Guthaben und einen Hygienebericht. Die Wallet-Adresse wird zum Scannen an den Server gesendet. Die übrigen Prüfungen laufen im Browser.",
   "audit_connect_title": "Verbinden Sie Ihr Wallet, um zu beginnen",
   "audit_connect_sub": "Funktioniert mit den Browsern MetaMask und Trust Wallet. Wir lesen nur Ihre öffentliche Adresse und Ihre Kontostände – wir fordern niemals eine Transaktionsgenehmigung ein.",
   "audit_connect_btn": "Wallet verbinden",

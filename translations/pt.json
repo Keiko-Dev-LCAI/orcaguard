@@ -81,7 +81,7 @@
   "wallet_warning_title": "🚨 Nunca envie para um endereço de um DM",
   "wallet_warning_p": "Se alguém lhe enviar um endereço de carteira no Discord, Telegram ou Twitter DMs e pedir que você envie criptografia – é uma farsa. Projetos legítimos nunca pedem que você envie fundos para verificar uma transação, reivindicar uma recompensa ou desbloquear sua conta.",
   "audit_title": "🔐 Auditoria de carteira",
-  "audit_sub": "Conecte sua carteira para uma verificação instantânea de saúde – rede, saldos e um relatório de higiene. Nada é armazenado ou enviado para lugar nenhum. Todas as verificações são executadas diretamente no seu navegador.",
+  "audit_sub": "Conecte sua carteira para uma verificação instantânea de saúde – rede, saldos e um relatório de higiene. O endereço da carteira é enviado ao servidor para a varredura. As outras verificações rodam no navegador.",
   "audit_connect_title": "Conecte sua carteira para começar",
   "audit_connect_sub": "Funciona com os navegadores MetaMask e Trust Wallet. Lemos apenas seu endereço público e saldos – nunca solicitamos aprovação de transação.",
   "audit_connect_btn": "Conectar carteira",

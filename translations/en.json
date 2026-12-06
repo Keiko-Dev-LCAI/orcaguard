@@ -81,7 +81,7 @@
   "wallet_warning_title": "🚨 Never send to an address from a DM",
   "wallet_warning_p": "If anyone sends you a wallet address in Discord, Telegram, or Twitter DMs and asks you to send them crypto — it's a scam. Legitimate projects never ask you to send funds to verify a transaction, claim a reward, or unlock your account.",
   "audit_title": "🔐 Wallet Audit",
-  "audit_sub": "Connect your wallet for an instant health check — network, balances, and a hygiene report. Nothing is stored or sent anywhere. All checks run directly from your browser.",
+  "audit_sub": "Connect your wallet for an instant health check — network, balances, and a hygiene report. Your wallet address is sent to the server to scan. Other checks run in your browser.",
   "audit_connect_title": "Connect your wallet to start",
   "audit_connect_sub": "Works with MetaMask and Trust Wallet browser. We only read your public address and balances — we never request transaction approval.",
   "audit_connect_btn": "Connect Wallet",

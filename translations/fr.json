@@ -81,7 +81,7 @@
   "wallet_warning_title": "🚨 N'envoyez jamais à une adresse reçue en MP",
   "wallet_warning_p": "Si quelqu'un vous envoie une adresse sur Discord, Telegram ou Twitter et demande des crypto — c'est une arnaque.",
   "audit_title": "🔐 Audit du portefeuille",
-  "audit_sub": "Connectez votre portefeuille pour un bilan instantané. Rien n'est stocké. Toutes les vérifications se font dans votre navigateur.",
+  "audit_sub": "Connectez votre portefeuille pour un bilan instantané. L'adresse du portefeuille est envoyée au serveur pour l'analyse. Le reste des vérifications se fait dans votre navigateur.",
   "audit_connect_title": "Connectez votre portefeuille pour commencer",
   "audit_connect_sub": "Compatible MetaMask et navigateur Trust Wallet. Nous lisons uniquement votre adresse publique et vos soldes.",
   "audit_connect_btn": "Connecter le portefeuille",

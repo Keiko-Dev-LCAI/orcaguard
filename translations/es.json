@@ -81,7 +81,7 @@
   "wallet_warning_title": "🚨 Nunca envíes a una dirección de un mensaje directo",
   "wallet_warning_p": "Si alguien te envía una dirección de billetera por Discord, Telegram o Twitter y te pide que le envíes cripto — es una estafa. Los proyectos legítimos nunca piden que envíes fondos para verificar una transacción, reclamar un premio o desbloquear tu cuenta.",
   "audit_title": "🔐 Auditoría de billetera",
-  "audit_sub": "Conecta tu billetera para un chequeo instantáneo — red, saldos e informe de higiene. No se almacena ni envía nada. Todas las comprobaciones se ejecutan directamente desde tu navegador.",
+  "audit_sub": "Conecta tu billetera para un chequeo instantáneo — red, saldos e informe de higiene. La dirección de la billetera se envía al servidor para escanearla. El resto de las comprobaciones se ejecutan en tu navegador.",
   "audit_connect_title": "Conecta tu billetera para empezar",
   "audit_connect_sub": "Funciona con MetaMask y el navegador de Trust Wallet. Solo leemos tu dirección pública y saldos — nunca solicitamos aprobación de transacciones.",
   "audit_connect_btn": "Conectar billetera",

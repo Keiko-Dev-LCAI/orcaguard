@@ -32,7 +32,7 @@ window.ORCAGUARD_I18N = {
     audit_eth_label: "ETH Balance",
     audit_lcai_label: "LCAI Balance",
     audit_network_label: "Network",
-    audit_sub: "Connect your wallet for an instant health check — network, balances, and a hygiene report. Nothing is stored or sent anywhere. All checks run directly from your browser.",
+    audit_sub: "Connect your wallet for an instant health check — network, balances, and a hygiene report. Your wallet address is sent to the server to scan. Other checks run in your browser.",
     audit_switch_eth: "↔ Switch to Ethereum",
     audit_switch_lcai: "↔ Switch to Lightchain",
     audit_title: "🔐 Wallet Audit",

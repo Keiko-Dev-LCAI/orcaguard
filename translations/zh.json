@@ -81,7 +81,7 @@
   "wallet_warning_title": "🚨 切勿向私信中的地址转账",
   "wallet_warning_p": "若有人在 Discord、Telegram 或 Twitter 私信中给您钱包地址并要求转账 — 这是骗局。正规项目绝不会要求您发送资金来验证交易、领取奖励或解锁账户。",
   "audit_title": "🔐 钱包审计",
-  "audit_sub": "连接钱包进行即时健康检查 — 网络、余额和卫生报告。不会存储或发送任何数据。所有检查均在浏览器中直接运行。",
+  "audit_sub": "连接钱包进行即时健康检查 — 网络、余额和卫生报告。钱包地址会发送到服务器进行扫描。其余检查在浏览器中进行。",
   "audit_connect_title": "连接钱包以开始",
   "audit_connect_sub": "支持 MetaMask 和 Trust Wallet 浏览器。我们仅读取您的公开地址和余额 — 绝不会请求交易授权。",
   "audit_connect_btn": "连接钱包",
