@@ -91,7 +91,7 @@ class SignedCheckTests(unittest.TestCase):
             "CF-Connecting-IP": "1.2.3.4",
             "X-Forwarded-For": "8.8.4.4, 10.1.1.1",
         })
-        self.assertEqual(og._get_client_ip(proxied), "10.1.1.1")
+        self.assertEqual(og._get_client_ip(proxied), "10.0.0.4")
 
     def test_daily_limit_survives_a_restart(self):
         from eth_account import Account

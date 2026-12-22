@@ -751,32 +751,88 @@ def _cors_for(handler) -> str:
         return origin
     return _CORS_ORIGINS[0] if _CORS_ORIGINS else "https://orcaguard.win"
 
-def _ip_ok(value) -> bool:
+def _cf_networks():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloudflare-ips-2026-12-22.txt")
+    nets = []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            text = line.strip()
+            if not text or text.startswith("#"):
+                continue
+            nets.append(ipaddress.ip_network(text, strict=False))
+    return tuple(nets)
+
+
+_CF_NETS = _cf_networks()
+
+
+def _on_railway():
+    return any(name.startswith("RAILWAY_") for name in os.environ)
+
+
+def _header_ip(headers, name):
+    if not headers:
+        return ""
     try:
-        ipaddress.ip_address((value or "").strip())
-        return True
+        value = headers.get(name)
+    except Exception:
+        value = ""
+    return (value or "").strip()
+
+
+def _visitor_addr(value):
+    try:
+        return ipaddress.ip_address((value or "").strip())
     except ValueError:
+        return None
+
+
+def _visitor_key(value):
+    """One visitor. An IPv6 address counts as its /64."""
+    addr = _visitor_addr(value)
+    if addr is None:
+        return None
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        return str(mapped)
+    if isinstance(addr, ipaddress.IPv6Address):
+        block = ipaddress.ip_network((addr, 64), strict=False)
+        return str(block.network_address)
+    return str(addr)
+
+
+def _in_cloudflare(value):
+    addr = _visitor_addr(value)
+    if addr is None:
         return False
+    return any(addr in net for net in _CF_NETS)
+
 
 def _peer_is_proxy(ip: str) -> bool:
-    try:
-        addr = ipaddress.ip_address((ip or "").strip())
-    except ValueError:
-        return False
-    return bool(addr.is_private or addr.is_loopback or addr.is_link_local)
+    """True when this address is in the dated Cloudflare list."""
+    return _in_cloudflare(ip)
+
+
+def _choose_visitor(socket_addr, headers):
+    """On Railway the caller is X-Real-IP. CF-Connecting-IP counts only from Cloudflare."""
+    socket_key = _visitor_key(socket_addr)
+    fallback = socket_key if socket_key is not None else ((socket_addr or "").strip() or "0")
+    if not _on_railway():
+        return fallback
+    real = _header_ip(headers, "X-Real-IP")
+    if _visitor_key(real) is None:
+        return fallback
+    if _peer_is_proxy(real):
+        cf_key = _visitor_key(_header_ip(headers, "CF-Connecting-IP"))
+        if cf_key is None:
+            return fallback
+        return cf_key
+    return _visitor_key(real)
+
 
 def _get_client_ip(handler) -> str:
-    """Use a forwarded hop only when the direct peer is a proxy. A made-up header is ignored."""
     peer = handler.client_address[0] if handler.client_address else ""
-    if _peer_is_proxy(peer):
-        last = ""
-        for hop in (handler.headers.get("X-Forwarded-For") or "").split(","):
-            hop = hop.strip()
-            if _ip_ok(hop):
-                last = hop
-        if last:
-            return last
-    return peer or "0"
+    return _choose_visitor(peer, handler.headers)
 
 def _usage_path() -> str:
     return os.path.join(_data_dir(), "ai-usage.json")
