@@ -12,7 +12,7 @@ Protects non-technical crypto users from scams:
 """
 
 from http.server import HTTPServer, BaseHTTPRequestHandler
-import json, os, threading, time, secrets, base64, re, hashlib, ipaddress
+import json, os, threading, time, secrets, base64, re, hashlib, ipaddress, tempfile
 
 _LOG_ADDR = re.compile(r"0x[a-fA-F0-9]{40}(?![a-fA-F0-9])")
 _LOG_MAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
@@ -1005,6 +1005,59 @@ def _gate_spend(handler, data, action, extra):
         return None
     return wallet, remaining
 
+_MAX_AI = int(os.environ.get("MAX_CONCURRENT_JOBS", "8"))
+_MAX_WEBSITE = 2000
+_ai_active = 0
+_ai_active_lock = threading.Lock()
+_BUSY_AI = "busy, try again"
+
+def _data_persists():
+    """True only when DATA_DIR is set and is outside the temporary directory."""
+    raw = (os.environ.get("DATA_DIR") or "").strip()
+    if not raw:
+        return False
+    path = os.path.abspath(raw)
+    tmp = os.path.abspath(tempfile.gettempdir())
+    if path == tmp or path.startswith(tmp + os.sep):
+        return False
+    return True
+
+def _reserve_ai():
+    """Take one of eight slots. A full list is not counted."""
+    global _ai_active
+    with _ai_active_lock:
+        if _ai_active >= _MAX_AI:
+            return False
+        _ai_active += 1
+        return True
+
+def _release_ai():
+    global _ai_active
+    with _ai_active_lock:
+        _ai_active = max(0, _ai_active - 1)
+
+def _begin_ai(handler):
+    if _reserve_ai():
+        return {"handed": False}
+    handler._send_error(_BUSY_AI, 503)
+    return None
+
+def _start_ai(work):
+    def _wrapped():
+        try:
+            work()
+        finally:
+            _release_ai()
+    threading.Thread(target=_wrapped, daemon=True).start()
+
+def _finish_ai(token, work):
+    token["handed"] = True
+    _start_ai(work)
+
+def _abandon_ai(token):
+    if token is not None and not token.get("handed"):
+        _release_ai()
+
 def _peek_ai_remaining(ip: str) -> int:
     """Check remaining without deducting."""
     today = time.strftime("%Y-%m-%d")
@@ -1141,7 +1194,8 @@ class Handler(BaseHTTPRequestHandler):
             h, rem = divmod(uptime, 3600)
             m = rem // 60
             self._send_json({"ok": True, "uptime": uptime, "uptimeLabel": f"{h}h {m}m",
-                             "aivm": bool(get_aivm_client())})
+                             "aivm": bool(get_aivm_client()),
+                             "data_persists": _data_persists()})
             return
 
         if path == "/api/job":
@@ -1201,26 +1255,32 @@ class Handler(BaseHTTPRequestHandler):
             self._send_error("question too long (max 3000 chars)")
             return
 
-        gated = _gate_spend(self, body, "ask", _sha256(question))
-        if not gated:
+        token = _begin_ai(self)
+        if token is None:
             return
-        _ai_ip = _get_client_ip(self)
-        _wallet, remaining = gated
+        try:
+            gated = _gate_spend(self, body, "ask", _sha256(question))
+            if not gated:
+                return
+            _ai_ip = _get_client_ip(self)
+            _wallet, remaining = gated
 
-        import uuid
-        job_id = str(uuid.uuid4())
-        _remember_job(job_id, {"status": "pending", "ts": time.time(), "wallet": _wallet})
+            import uuid
+            job_id = str(uuid.uuid4())
+            _remember_job(job_id, {"status": "pending", "ts": time.time(), "wallet": _wallet})
 
-        def _run():
-            try:
-                answer = run_inference(question)
-                _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer})
-            except Exception as e:
-                _refund_ai(_ai_ip, _wallet)
-                _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
+            def _run():
+                try:
+                    answer = run_inference(question)
+                    _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer})
+                except Exception as e:
+                    _refund_ai(_ai_ip, _wallet)
+                    _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
 
-        threading.Thread(target=_run, daemon=True).start()
-        self._send_json({"ok": True, "jobId": job_id, "remaining": remaining})
+            _finish_ai(token, _run)
+            self._send_json({"ok": True, "jobId": job_id, "remaining": remaining})
+        finally:
+            _abandon_ai(token)
 
     def _handle_check_contract(self):
         body    = self._read_body()
@@ -1237,265 +1297,271 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         # Unknown contract — wallet proof and quota before any AIVM spend
-        gated = _gate_spend(self, body, "contract", _sha256(address.lower()))
-        if not gated:
+        token = _begin_ai(self)
+        if token is None:
             return
-        _ai_ip = _get_client_ip(self)
-        _wallet, remaining = gated
+        try:
+            gated = _gate_spend(self, body, "contract", _sha256(address.lower()))
+            if not gated:
+                return
+            _ai_ip = _get_client_ip(self)
+            _wallet, remaining = gated
 
-        # Live data enrichment — Etherscan + Ethereum RPC + Lightchain RPC
-        import urllib.request as _ur
-        import datetime as _dt
+            # Live data enrichment — Etherscan + Ethereum RPC + Lightchain RPC
+            import urllib.request as _ur
+            import datetime as _dt
 
-        addr_norm = address if address.startswith("0x") else ("0x" + address)
-        addr_norm = addr_norm[:42]
+            addr_norm = address if address.startswith("0x") else ("0x" + address)
+            addr_norm = addr_norm[:42]
 
-        ETHERSCAN_KEY = os.environ.get("ETHERSCAN_API_KEY", "")
-        key_param     = f"&apikey={ETHERSCAN_KEY}" if ETHERSCAN_KEY else ""
-        ETH_RPC       = os.environ.get("ETH_RPC_URL", "https://eth.llamarpc.com")
-        LCAI_RPC      = "https://rpc.mainnet.lightchain.ai"
-        es_link       = f"https://etherscan.io/address/{addr_norm}"
-        ls_link       = f"https://mainnet.lightscan.app/address/{addr_norm}"
+            ETHERSCAN_KEY = os.environ.get("ETHERSCAN_API_KEY", "")
+            key_param     = f"&apikey={ETHERSCAN_KEY}" if ETHERSCAN_KEY else ""
+            ETH_RPC       = os.environ.get("ETH_RPC_URL", "https://eth.llamarpc.com")
+            LCAI_RPC      = "https://rpc.mainnet.lightchain.ai"
+            es_link       = f"https://etherscan.io/address/{addr_norm}"
+            ls_link       = f"https://mainnet.lightscan.app/address/{addr_norm}"
 
-        results = {
-            "source": None, "txlist_asc": None, "txlist_desc": None,
-            "eth_code": None, "eth_tx": None, "eth_bal": None,
-            "lcai_code": None, "lcai_tx": None,
-        }
+            results = {
+                "source": None, "txlist_asc": None, "txlist_desc": None,
+                "eth_code": None, "eth_tx": None, "eth_bal": None,
+                "lcai_code": None, "lcai_tx": None,
+            }
 
-        def _es_source():
-            try:
-                url = (
-                    "https://api.etherscan.io/v2/api?chainid=1"
-                    f"&module=contract&action=getsourcecode&address={addr_norm}{key_param}"
-                )
-                req = _ur.Request(url, headers={"User-Agent": "OrcaGuard/1.0"})
-                with _ur.urlopen(req, timeout=10) as r:
-                    data = json.loads(r.read())
-                if data.get("status") == "1":
-                    results["source"] = data.get("result", [None])[0]
-                else:
-                    results["source"] = {}  # confirmed empty / not verified
-            except Exception as e:
-                print(f"  [Etherscan/source] {e}")
-
-        def _es_txlist(sort, key):
-            try:
-                url = (
-                    "https://api.etherscan.io/v2/api?chainid=1"
-                    f"&module=account&action=txlist&address={addr_norm}"
-                    f"&startblock=0&endblock=99999999&page=1&offset=8&sort={sort}{key_param}"
-                )
-                req = _ur.Request(url, headers={"User-Agent": "OrcaGuard/1.0"})
-                with _ur.urlopen(req, timeout=10) as r:
-                    data = json.loads(r.read())
-                msg = data.get("message", "")
-                if data.get("status") == "1":
-                    results[key] = data.get("result", [])
-                elif "No transactions" in msg or "No records" in msg:
-                    results[key] = []
-            except Exception as e:
-                print(f"  [Etherscan/txlist-{sort}] {e}")
-
-        def _rpc(rpc_url, method, params, key):
-            try:
-                payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
-                req = _ur.Request(rpc_url, data=payload, headers={"Content-Type": "application/json"})
-                with _ur.urlopen(req, timeout=8) as r:
-                    results[key] = json.loads(r.read()).get("result", None)
-            except Exception as e:
-                print(f"  [RPC/{key}] {e}")
-
-        threads = [
-            threading.Thread(target=_es_source, daemon=True),
-            threading.Thread(target=_es_txlist, args=("asc",  "txlist_asc"),  daemon=True),
-            threading.Thread(target=_es_txlist, args=("desc", "txlist_desc"), daemon=True),
-            threading.Thread(target=_rpc, args=(ETH_RPC,  "eth_getCode",             [addr_norm, "latest"], "eth_code"), daemon=True),
-            threading.Thread(target=_rpc, args=(ETH_RPC,  "eth_getTransactionCount", [addr_norm, "latest"], "eth_tx"),   daemon=True),
-            threading.Thread(target=_rpc, args=(ETH_RPC,  "eth_getBalance",          [addr_norm, "latest"], "eth_bal"),  daemon=True),
-            threading.Thread(target=_rpc, args=(LCAI_RPC, "eth_getCode",             [addr_norm, "latest"], "lcai_code"), daemon=True),
-            threading.Thread(target=_rpc, args=(LCAI_RPC, "eth_getTransactionCount", [addr_norm, "latest"], "lcai_tx"),   daemon=True),
-        ]
-        for t in threads:
-            t.start()
-
-        import uuid
-        job_id = str(uuid.uuid4())
-        _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "contract", "address": addr_norm, "wallet": _wallet})
-
-        # Return jobId immediately — enrichment + AIVM run in background
-        self._send_json({
-            "ok": True, "quick": False, "jobId": job_id, "remaining": remaining,
-            "etherscanUrl": es_link,
-            "lightscanUrl": ls_link,
-        })
-
-        _threads  = threads
-        _results  = results
-        _address  = addr_norm
-        _es_link  = es_link
-        _ls_link  = ls_link
-
-        def _run():
-            for t in _threads:
-                t.join(timeout=12)
-
-            # ── Ethereum: contract vs empty wallet (EOA) ─────────────────────
-            eth_code = _results.get("eth_code")
-            if eth_code is None:
-                eth_type = "Ethereum code lookup: unavailable"
-            elif eth_code in ("0x", "0x0", "") or len(eth_code) <= 4:
-                eth_type = "Ethereum: NO contract code — this is a plain wallet address (EOA), not a token/smart contract. Do not treat it as a buyable token contract."
-            else:
-                eth_type = f"Ethereum: smart contract code present ({len(eth_code)//2 - 1} bytes bytecode approx)"
-
-            eth_tx_raw = _results.get("eth_tx")
-            eth_tx_n   = int(eth_tx_raw, 16) if eth_tx_raw else 0
-            eth_bal_raw = _results.get("eth_bal")
-            try:
-                eth_bal_eth = (int(eth_bal_raw, 16) / 1e18) if eth_bal_raw else 0.0
-            except Exception:
-                eth_bal_eth = 0.0
-            eth_act = f"Ethereum nonce/tx count: {eth_tx_n:,}; ETH balance ~{eth_bal_eth:.6f} ETH"
-
-            # ── Etherscan verification ───────────────────────────────────────
-            src           = _results.get("source")
-            if src is None:
-                verified_line = "Etherscan verification: data unavailable (API/network error)"
-                contract_name = "Unknown"
-            else:
-                has_source    = bool((src or {}).get("SourceCode", ""))
-                contract_name = (src or {}).get("ContractName", "").strip() or "Unknown"
-                compiler      = (src or {}).get("CompilerVersion", "").strip() or "Unknown"
-                is_proxy      = (src or {}).get("IsProxy", "0") == "1"
-                if has_source:
-                    verified_line = f"Etherscan verified: YES — Name: {contract_name}, Compiler: {compiler}"
-                    if is_proxy:
-                        verified_line += " — PROXY (implementation may differ; still verify carefully)"
-                else:
-                    verified_line = "Etherscan verified: NO — source code not published (major red flag if this is sold as a token or holds funds)"
-
-            # ── Deployment / age ─────────────────────────────────────────────
-            oldest = _results.get("txlist_asc") or []
-            if oldest:
-                first    = oldest[0]
-                deployer = first.get("from", "Unknown")
-                ts       = int(first.get("timeStamp", 0) or 0)
-                if ts:
-                    age_days    = int((time.time() - ts) / 86400)
-                    deploy_date = _dt.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d")
-                    age_str     = f"{age_days} days old (first seen {deploy_date} UTC)"
-                else:
-                    age_str = "Unknown age"
-            else:
-                deployer = "Not found on Ethereum mainnet tx history"
-                age_str  = "No Ethereum normal transactions found (new, inactive, or not on ETH)"
-
-            recent  = _results.get("txlist_desc") or []
-            if recent:
-                latest_ts  = int(recent[0].get("timeStamp", 0) or 0)
-                days_since = int((time.time() - latest_ts) / 86400) if latest_ts else 0
-                activity_line = f"Recent Ethereum activity: sample of {len(recent)} txs; last one ~{days_since} days ago"
-            else:
-                activity_line = "Recent Ethereum activity: none found in sample"
-
-            # ── Lightchain ───────────────────────────────────────────────────
-            lcai_code = _results.get("lcai_code")
-            if lcai_code is None:
-                lcai_line = "Lightchain: lookup unavailable"
-            elif lcai_code in ("0x", "0x0", "") or len(lcai_code) <= 4:
-                lcai_line = "Lightchain: no contract code at this address (not a Lightchain smart contract / token)"
-            else:
-                lcai_line = "Lightchain: contract code present at this address"
-            lcai_tx_raw = _results.get("lcai_tx")
-            lcai_tx_n   = int(lcai_tx_raw, 16) if lcai_tx_raw else 0
-            if lcai_tx_n:
-                lcai_line += f", ~{lcai_tx_n:,} txs (nonce)"
-
-            # Lightscan token / verification extras (when this is a Lightchain contract)
-            ls_extra = "Lightscan token metadata: unavailable"
-            try:
-                ls_req = _ur.Request(
-                    f"https://mainnet.lightscan.app/api/v2/addresses/{_address}",
-                    headers={"User-Agent": "OrcaGuard/1.0", "Accept": "application/json"},
-                )
-                with _ur.urlopen(ls_req, timeout=10) as lsr:
-                    ls_addr = json.loads(lsr.read())
-                tok = ls_addr.get("token") or {}
-                if tok:
-                    ls_extra = (
-                        f"Lightscan token: name={tok.get('name') or '?'}, "
-                        f"symbol={tok.get('symbol') or '?'}, type={tok.get('type') or '?'}, "
-                        f"holders≈{tok.get('holders_count') or '?'}"
-                    )
-                elif ls_addr.get("is_contract"):
-                    ls_extra = f"Lightscan: is_contract=true, name={ls_addr.get('name') or 'unnamed'}"
-                else:
-                    ls_extra = "Lightscan: no ERC-20 token metadata at this address"
-                # Prefer verified source if present
+            def _es_source():
                 try:
-                    sc_req = _ur.Request(
-                        f"https://mainnet.lightscan.app/api/v2/smart-contracts/{_address}",
+                    url = (
+                        "https://api.etherscan.io/v2/api?chainid=1"
+                        f"&module=contract&action=getsourcecode&address={addr_norm}{key_param}"
+                    )
+                    req = _ur.Request(url, headers={"User-Agent": "OrcaGuard/1.0"})
+                    with _ur.urlopen(req, timeout=10) as r:
+                        data = json.loads(r.read())
+                    if data.get("status") == "1":
+                        results["source"] = data.get("result", [None])[0]
+                    else:
+                        results["source"] = {}  # confirmed empty / not verified
+                except Exception as e:
+                    print(f"  [Etherscan/source] {e}")
+
+            def _es_txlist(sort, key):
+                try:
+                    url = (
+                        "https://api.etherscan.io/v2/api?chainid=1"
+                        f"&module=account&action=txlist&address={addr_norm}"
+                        f"&startblock=0&endblock=99999999&page=1&offset=8&sort={sort}{key_param}"
+                    )
+                    req = _ur.Request(url, headers={"User-Agent": "OrcaGuard/1.0"})
+                    with _ur.urlopen(req, timeout=10) as r:
+                        data = json.loads(r.read())
+                    msg = data.get("message", "")
+                    if data.get("status") == "1":
+                        results[key] = data.get("result", [])
+                    elif "No transactions" in msg or "No records" in msg:
+                        results[key] = []
+                except Exception as e:
+                    print(f"  [Etherscan/txlist-{sort}] {e}")
+
+            def _rpc(rpc_url, method, params, key):
+                try:
+                    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+                    req = _ur.Request(rpc_url, data=payload, headers={"Content-Type": "application/json"})
+                    with _ur.urlopen(req, timeout=8) as r:
+                        results[key] = json.loads(r.read()).get("result", None)
+                except Exception as e:
+                    print(f"  [RPC/{key}] {e}")
+
+            threads = [
+                threading.Thread(target=_es_source, daemon=True),
+                threading.Thread(target=_es_txlist, args=("asc",  "txlist_asc"),  daemon=True),
+                threading.Thread(target=_es_txlist, args=("desc", "txlist_desc"), daemon=True),
+                threading.Thread(target=_rpc, args=(ETH_RPC,  "eth_getCode",             [addr_norm, "latest"], "eth_code"), daemon=True),
+                threading.Thread(target=_rpc, args=(ETH_RPC,  "eth_getTransactionCount", [addr_norm, "latest"], "eth_tx"),   daemon=True),
+                threading.Thread(target=_rpc, args=(ETH_RPC,  "eth_getBalance",          [addr_norm, "latest"], "eth_bal"),  daemon=True),
+                threading.Thread(target=_rpc, args=(LCAI_RPC, "eth_getCode",             [addr_norm, "latest"], "lcai_code"), daemon=True),
+                threading.Thread(target=_rpc, args=(LCAI_RPC, "eth_getTransactionCount", [addr_norm, "latest"], "lcai_tx"),   daemon=True),
+            ]
+            for t in threads:
+                t.start()
+
+            import uuid
+            job_id = str(uuid.uuid4())
+            _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "contract", "address": addr_norm, "wallet": _wallet})
+
+            # Return jobId immediately — enrichment + AIVM run in background
+            self._send_json({
+                "ok": True, "quick": False, "jobId": job_id, "remaining": remaining,
+                "etherscanUrl": es_link,
+                "lightscanUrl": ls_link,
+            })
+
+            _threads  = threads
+            _results  = results
+            _address  = addr_norm
+            _es_link  = es_link
+            _ls_link  = ls_link
+
+            def _run():
+                for t in _threads:
+                    t.join(timeout=12)
+
+                # ── Ethereum: contract vs empty wallet (EOA) ─────────────────────
+                eth_code = _results.get("eth_code")
+                if eth_code is None:
+                    eth_type = "Ethereum code lookup: unavailable"
+                elif eth_code in ("0x", "0x0", "") or len(eth_code) <= 4:
+                    eth_type = "Ethereum: NO contract code — this is a plain wallet address (EOA), not a token/smart contract. Do not treat it as a buyable token contract."
+                else:
+                    eth_type = f"Ethereum: smart contract code present ({len(eth_code)//2 - 1} bytes bytecode approx)"
+
+                eth_tx_raw = _results.get("eth_tx")
+                eth_tx_n   = int(eth_tx_raw, 16) if eth_tx_raw else 0
+                eth_bal_raw = _results.get("eth_bal")
+                try:
+                    eth_bal_eth = (int(eth_bal_raw, 16) / 1e18) if eth_bal_raw else 0.0
+                except Exception:
+                    eth_bal_eth = 0.0
+                eth_act = f"Ethereum nonce/tx count: {eth_tx_n:,}; ETH balance ~{eth_bal_eth:.6f} ETH"
+
+                # ── Etherscan verification ───────────────────────────────────────
+                src           = _results.get("source")
+                if src is None:
+                    verified_line = "Etherscan verification: data unavailable (API/network error)"
+                    contract_name = "Unknown"
+                else:
+                    has_source    = bool((src or {}).get("SourceCode", ""))
+                    contract_name = (src or {}).get("ContractName", "").strip() or "Unknown"
+                    compiler      = (src or {}).get("CompilerVersion", "").strip() or "Unknown"
+                    is_proxy      = (src or {}).get("IsProxy", "0") == "1"
+                    if has_source:
+                        verified_line = f"Etherscan verified: YES — Name: {contract_name}, Compiler: {compiler}"
+                        if is_proxy:
+                            verified_line += " — PROXY (implementation may differ; still verify carefully)"
+                    else:
+                        verified_line = "Etherscan verified: NO — source code not published (major red flag if this is sold as a token or holds funds)"
+
+                # ── Deployment / age ─────────────────────────────────────────────
+                oldest = _results.get("txlist_asc") or []
+                if oldest:
+                    first    = oldest[0]
+                    deployer = first.get("from", "Unknown")
+                    ts       = int(first.get("timeStamp", 0) or 0)
+                    if ts:
+                        age_days    = int((time.time() - ts) / 86400)
+                        deploy_date = _dt.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d")
+                        age_str     = f"{age_days} days old (first seen {deploy_date} UTC)"
+                    else:
+                        age_str = "Unknown age"
+                else:
+                    deployer = "Not found on Ethereum mainnet tx history"
+                    age_str  = "No Ethereum normal transactions found (new, inactive, or not on ETH)"
+
+                recent  = _results.get("txlist_desc") or []
+                if recent:
+                    latest_ts  = int(recent[0].get("timeStamp", 0) or 0)
+                    days_since = int((time.time() - latest_ts) / 86400) if latest_ts else 0
+                    activity_line = f"Recent Ethereum activity: sample of {len(recent)} txs; last one ~{days_since} days ago"
+                else:
+                    activity_line = "Recent Ethereum activity: none found in sample"
+
+                # ── Lightchain ───────────────────────────────────────────────────
+                lcai_code = _results.get("lcai_code")
+                if lcai_code is None:
+                    lcai_line = "Lightchain: lookup unavailable"
+                elif lcai_code in ("0x", "0x0", "") or len(lcai_code) <= 4:
+                    lcai_line = "Lightchain: no contract code at this address (not a Lightchain smart contract / token)"
+                else:
+                    lcai_line = "Lightchain: contract code present at this address"
+                lcai_tx_raw = _results.get("lcai_tx")
+                lcai_tx_n   = int(lcai_tx_raw, 16) if lcai_tx_raw else 0
+                if lcai_tx_n:
+                    lcai_line += f", ~{lcai_tx_n:,} txs (nonce)"
+
+                # Lightscan token / verification extras (when this is a Lightchain contract)
+                ls_extra = "Lightscan token metadata: unavailable"
+                try:
+                    ls_req = _ur.Request(
+                        f"https://mainnet.lightscan.app/api/v2/addresses/{_address}",
                         headers={"User-Agent": "OrcaGuard/1.0", "Accept": "application/json"},
                     )
-                    with _ur.urlopen(sc_req, timeout=10) as scr:
-                        sc = json.loads(scr.read())
-                    if sc.get("source_code") or sc.get("is_verified"):
-                        ls_extra += "; Lightscan source: VERIFIED / published"
-                    elif sc.get("creation_status"):
-                        ls_extra += f"; Lightscan creation_status={sc.get('creation_status')}"
-                except Exception:
-                    pass
-            except Exception as e:
-                print(f"  [contract/lightscan] {e}")
+                    with _ur.urlopen(ls_req, timeout=10) as lsr:
+                        ls_addr = json.loads(lsr.read())
+                    tok = ls_addr.get("token") or {}
+                    if tok:
+                        ls_extra = (
+                            f"Lightscan token: name={tok.get('name') or '?'}, "
+                            f"symbol={tok.get('symbol') or '?'}, type={tok.get('type') or '?'}, "
+                            f"holders≈{tok.get('holders_count') or '?'}"
+                        )
+                    elif ls_addr.get("is_contract"):
+                        ls_extra = f"Lightscan: is_contract=true, name={ls_addr.get('name') or 'unnamed'}"
+                    else:
+                        ls_extra = "Lightscan: no ERC-20 token metadata at this address"
+                    # Prefer verified source if present
+                    try:
+                        sc_req = _ur.Request(
+                            f"https://mainnet.lightscan.app/api/v2/smart-contracts/{_address}",
+                            headers={"User-Agent": "OrcaGuard/1.0", "Accept": "application/json"},
+                        )
+                        with _ur.urlopen(sc_req, timeout=10) as scr:
+                            sc = json.loads(scr.read())
+                        if sc.get("source_code") or sc.get("is_verified"):
+                            ls_extra += "; Lightscan source: VERIFIED / published"
+                        elif sc.get("creation_status"):
+                            ls_extra += f"; Lightscan creation_status={sc.get('creation_status')}"
+                    except Exception:
+                        pass
+                except Exception as e:
+                    print(f"  [contract/lightscan] {e}")
 
-            chain_context = (
-                f"{eth_type}\n"
-                f"{eth_act}\n"
-                f"{verified_line}\n"
-                f"Deployer / first-from wallet: {deployer}\n"
-                f"Age: {age_str}\n"
-                f"{activity_line}\n"
-                f"{lcai_line}\n"
-                f"{ls_extra}\n"
-                f"Etherscan: {_es_link}\n"
-                f"Lightscan: {_ls_link}"
-            )
+                chain_context = (
+                    f"{eth_type}\n"
+                    f"{eth_act}\n"
+                    f"{verified_line}\n"
+                    f"Deployer / first-from wallet: {deployer}\n"
+                    f"Age: {age_str}\n"
+                    f"{activity_line}\n"
+                    f"{lcai_line}\n"
+                    f"{ls_extra}\n"
+                    f"Etherscan: {_es_link}\n"
+                    f"Lightscan: {_ls_link}"
+                )
 
-            prompt = f"""You are OrcaGuard. A non-technical user wants to know if this address is safe to BUY, APPROVE, or INTERACT WITH as a crypto contract/token.
+                prompt = f"""You are OrcaGuard. A non-technical user wants to know if this address is safe to BUY, APPROVE, or INTERACT WITH as a crypto contract/token.
 
-Address: {_address}
+    Address: {_address}
 
-Live chain data (use these facts; do not invent explorer stats):
-{chain_context}
+    Live chain data (use these facts; do not invent explorer stats):
+    {chain_context}
 
-Rules for your verdict:
-- Prefer CAUTION or DANGER when data is missing, code is unverified, the address is brand-new, or it is only a plain wallet (EOA) being sold as a "token".
-- "Etherscan verified" / Lightscan verified is helpful but NOT a guarantee of safety (scams can verify).
-- If there is NO contract code on Ethereum AND NO contract code on Lightchain, explain it is not a normal token contract — DANGER or CAUTION for "buying this token".
-- If code exists ONLY on Lightchain Mainnet (9200), treat it as a Lightchain token/contract — cite Lightscan facts, not Ethereum-only assumptions.
-- Native LCAI on Lightchain has NO ERC-20 contract — anyone selling a "native LCAI contract" is a scam.
-- Never tell the user to share seed phrases or private keys.
-- Always give concrete next steps: e.g. compare contract on CoinMarketCap / Lightscan, use OrcaGuard URL check on the site they came from, start with tiny amount, check sellability, revoke approvals later.
+    Rules for your verdict:
+    - Prefer CAUTION or DANGER when data is missing, code is unverified, the address is brand-new, or it is only a plain wallet (EOA) being sold as a "token".
+    - "Etherscan verified" / Lightscan verified is helpful but NOT a guarantee of safety (scams can verify).
+    - If there is NO contract code on Ethereum AND NO contract code on Lightchain, explain it is not a normal token contract — DANGER or CAUTION for "buying this token".
+    - If code exists ONLY on Lightchain Mainnet (9200), treat it as a Lightchain token/contract — cite Lightscan facts, not Ethereum-only assumptions.
+    - Native LCAI on Lightchain has NO ERC-20 contract — anyone selling a "native LCAI contract" is a scam.
+    - Never tell the user to share seed phrases or private keys.
+    - Always give concrete next steps: e.g. compare contract on CoinMarketCap / Lightscan, use OrcaGuard URL check on the site they came from, start with tiny amount, check sellability, revoke approvals later.
 
-Structure:
-1. VERDICT: 🟢 SAFE / 🟡 CAUTION / 🔴 DANGER
-2. Plain English (2–5 short sentences) citing the live facts above
-3. What to do next (bullets)
+    Structure:
+    1. VERDICT: 🟢 SAFE / 🟡 CAUTION / 🔴 DANGER
+    2. Plain English (2–5 short sentences) citing the live facts above
+    3. What to do next (bullets)
 
-Be direct. Protect the user from loss."""
+    Be direct. Protect the user from loss."""
 
-            try:
-                answer = run_inference(prompt)
-                # Append explorer links so the UI can still surface them if model omits
-                if _es_link not in answer:
-                    answer = answer.rstrip() + f"\n\nReview on Etherscan: {_es_link}"
-                _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "contract"})
-            except Exception as e:
-                _refund_ai(_ai_ip, _wallet)
-                _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
+                try:
+                    answer = run_inference(prompt)
+                    # Append explorer links so the UI can still surface them if model omits
+                    if _es_link not in answer:
+                        answer = answer.rstrip() + f"\n\nReview on Etherscan: {_es_link}"
+                    _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "contract"})
+                except Exception as e:
+                    _refund_ai(_ai_ip, _wallet)
+                    _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
 
-        threading.Thread(target=_run, daemon=True).start()
+            _finish_ai(token, _run)
+        finally:
+            _abandon_ai(token)
 
     def _handle_check_url(self):
         body = self._read_body()
@@ -1506,65 +1572,75 @@ Be direct. Protect the user from loss."""
             self._send_error("url is required")
             return
 
+        if len(url) > _MAX_WEBSITE:
+            self._send_error("A website address may be 2000 characters at most.")
+            return
+
         quick = quick_url_check(url)
         if quick["known"] and quick["verdict"] != "unknown":
             self._send_json({"ok": True, "quick": True, **quick})
             return
 
         # Unknown URL — wallet proof and quota before any AIVM spend
-        gated = _gate_spend(self, body, "url", _sha256(url))
-        if not gated:
+        token = _begin_ai(self)
+        if token is None:
             return
-        _ai_ip = _get_client_ip(self)
-        _wallet, remaining = gated
-
-        # Domain summary for the model (parsed server-side)
         try:
-            _p = urlparse(url if "://" in url else "https://" + url)
-            _dom = (_p.netloc or "").lower()
-            if _dom.startswith("www."):
-                _dom = _dom[4:]
-            _dom = _dom.split("@")[-1].split(":")[0]
-        except Exception:
-            _dom = url
+            gated = _gate_spend(self, body, "url", _sha256(url))
+            if not gated:
+                return
+            _ai_ip = _get_client_ip(self)
+            _wallet, remaining = gated
 
-        prompt = f"""You are OrcaGuard. A non-technical user wants to know if it is safe to OPEN this site and CONNECT a crypto wallet.
-
-URL: {url}
-Parsed domain: {_dom}
-
-Official Lightchain / LCAI tooling domains include (non-exhaustive): lightchain.ai and subdomains like bridge/docs/dao/workers/hub, mainnet.lightscan.app, orcaguard.win. Get native LCAI at bridge.lightchain.ai. Official Uniswap is app.uniswap.org. Filament community is filament.exchange.
-
-Check carefully for:
-- Typosquatting / lookalike domains (extra letters, numbers, wrong TLD)
-- Fake Uniswap, MetaMask, bridge, airdrop, or "support" sites
-- HTTP vs HTTPS, odd subdomains, or IP-looking hosts
-- Anything urging seed phrase entry (always DANGER)
-
-Rules:
-- Prefer CAUTION or DANGER when unsure — connecting a wallet to a phishing site can drain everything.
-- SAFE only if you are confident it is a known legitimate domain.
-- Never ask for seed phrases.
-
-Structure:
-1. VERDICT: 🟢 SAFE / 🟡 CAUTION / 🔴 DANGER
-2. Plain English (why)
-3. What to do next (bookmark official sites; do not connect if unsure)"""
-
-        import uuid
-        job_id = str(uuid.uuid4())
-        _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "url", "url": url, "wallet": _wallet})
-
-        def _run():
+            # Domain summary for the model (parsed server-side)
             try:
-                answer = run_inference(prompt)
-                _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "url"})
-            except Exception as e:
-                _refund_ai(_ai_ip, _wallet)
-                _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
+                _p = urlparse(url if "://" in url else "https://" + url)
+                _dom = (_p.netloc or "").lower()
+                if _dom.startswith("www."):
+                    _dom = _dom[4:]
+                _dom = _dom.split("@")[-1].split(":")[0]
+            except Exception:
+                _dom = url
 
-        threading.Thread(target=_run, daemon=True).start()
-        self._send_json({"ok": True, "quick": False, "jobId": job_id, "remaining": remaining})
+            prompt = f"""You are OrcaGuard. A non-technical user wants to know if it is safe to OPEN this site and CONNECT a crypto wallet.
+
+    URL: {url}
+    Parsed domain: {_dom}
+
+    Official Lightchain / LCAI tooling domains include (non-exhaustive): lightchain.ai and subdomains like bridge/docs/dao/workers/hub, mainnet.lightscan.app, orcaguard.win. Get native LCAI at bridge.lightchain.ai. Official Uniswap is app.uniswap.org. Filament community is filament.exchange.
+
+    Check carefully for:
+    - Typosquatting / lookalike domains (extra letters, numbers, wrong TLD)
+    - Fake Uniswap, MetaMask, bridge, airdrop, or "support" sites
+    - HTTP vs HTTPS, odd subdomains, or IP-looking hosts
+    - Anything urging seed phrase entry (always DANGER)
+
+    Rules:
+    - Prefer CAUTION or DANGER when unsure — connecting a wallet to a phishing site can drain everything.
+    - SAFE only if you are confident it is a known legitimate domain.
+    - Never ask for seed phrases.
+
+    Structure:
+    1. VERDICT: 🟢 SAFE / 🟡 CAUTION / 🔴 DANGER
+    2. Plain English (why)
+    3. What to do next (bookmark official sites; do not connect if unsure)"""
+
+            import uuid
+            job_id = str(uuid.uuid4())
+            _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "url", "url": url, "wallet": _wallet})
+
+            def _run():
+                try:
+                    answer = run_inference(prompt)
+                    _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "url"})
+                except Exception as e:
+                    _refund_ai(_ai_ip, _wallet)
+                    _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
+
+            _finish_ai(token, _run)
+            self._send_json({"ok": True, "quick": False, "jobId": job_id, "remaining": remaining})
+        finally:
+            _abandon_ai(token)
 
     def _handle_check_wallet(self):
         """Free live on-chain wallet check (no AIVM quota). Format + ETH + Lightchain facts."""
@@ -1713,288 +1789,294 @@ Structure:
             self._send_error("invalid address format")
             return
 
-        gated = _gate_spend(self, body, "bot", _sha256(address.lower()))
-        if not gated:
+        token = _begin_ai(self)
+        if token is None:
             return
-        _ai_ip = _get_client_ip(self)
-        _wallet, remaining = gated
+        try:
+            gated = _gate_spend(self, body, "bot", _sha256(address.lower()))
+            if not gated:
+                return
+            _ai_ip = _get_client_ip(self)
+            _wallet, remaining = gated
 
-        # On-chain lookup — parallel threads to avoid sequential timeout
-        import urllib.request as _ur
+            # On-chain lookup — parallel threads to avoid sequential timeout
+            import urllib.request as _ur
 
-        def _rpc_call(rpc_url, method, params):
-            try:
-                payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
-                req = _ur.Request(rpc_url, data=payload, headers={"Content-Type": "application/json"})
-                with _ur.urlopen(req, timeout=7) as r:
-                    return json.loads(r.read()).get("result", None)
-            except Exception:
-                return None
+            def _rpc_call(rpc_url, method, params):
+                try:
+                    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+                    req = _ur.Request(rpc_url, data=payload, headers={"Content-Type": "application/json"})
+                    with _ur.urlopen(req, timeout=7) as r:
+                        return json.loads(r.read()).get("result", None)
+                except Exception:
+                    return None
 
-        ETH_RPC  = "https://eth.llamarpc.com"
-        LCAI_RPC = "https://rpc.mainnet.lightchain.ai"
+            ETH_RPC  = "https://eth.llamarpc.com"
+            LCAI_RPC = "https://rpc.mainnet.lightchain.ai"
 
-        # Known DEX router contracts — Ethereum + Lightchain
-        DEX_ROUTERS = {
-            "0x7a250d5630b4cf539739df2c5dacb4c659f2488d": "Uniswap V2 Router (ETH)",
-            "0xe592427a0aece92de3edee1f18e0157c05861564": "Uniswap V3 Router (ETH)",
-            "0x3fc91a3afd70395cd496c647d5a6cc9d4b2b7fad": "Uniswap Universal Router (ETH)",
-            "0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45": "Uniswap V3 Router 2 (ETH)",
-            "0x1111111254eeb25477b68fb85ed929f73a960582": "1inch V5 (ETH)",
-            "0x1111111254fb6c44bac0bed2854e76f90643097d": "1inch V4 (ETH)",
-            "0xdef1c0ded9bec7f1a1670819833240f027b25eff": "0x Exchange Proxy (ETH)",
-            "0xd9e1ce17f2641f24ae83637ab66a2cca9c378b9f": "SushiSwap Router (ETH)",
-            # ERC-4337 Account Abstraction EntryPoints — bots use these to submit automated UserOperations
-            "0x0000000071727de22e5e9d8baf0edac6f37da032": "ERC-4337 EntryPoint v0.7 (AA Bot)",
-            "0x5ff137d4b0fdcd49dcd4dc17ae2aa8f821b42f34": "ERC-4337 EntryPoint v0.6 (AA Bot)",
-            # Lightchain Mainnet (9200)
-            "0x1f94c0a6cf48d3075f9713a79f87fa4eedaf7021": "Uniswap-style router (Lightchain)",
-            "0xba502917c3f7233f9100f9430f4048a224a7d8de": "Uniswap-style factory (Lightchain)",
-        }
+            # Known DEX router contracts — Ethereum + Lightchain
+            DEX_ROUTERS = {
+                "0x7a250d5630b4cf539739df2c5dacb4c659f2488d": "Uniswap V2 Router (ETH)",
+                "0xe592427a0aece92de3edee1f18e0157c05861564": "Uniswap V3 Router (ETH)",
+                "0x3fc91a3afd70395cd496c647d5a6cc9d4b2b7fad": "Uniswap Universal Router (ETH)",
+                "0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45": "Uniswap V3 Router 2 (ETH)",
+                "0x1111111254eeb25477b68fb85ed929f73a960582": "1inch V5 (ETH)",
+                "0x1111111254fb6c44bac0bed2854e76f90643097d": "1inch V4 (ETH)",
+                "0xdef1c0ded9bec7f1a1670819833240f027b25eff": "0x Exchange Proxy (ETH)",
+                "0xd9e1ce17f2641f24ae83637ab66a2cca9c378b9f": "SushiSwap Router (ETH)",
+                # ERC-4337 Account Abstraction EntryPoints — bots use these to submit automated UserOperations
+                "0x0000000071727de22e5e9d8baf0edac6f37da032": "ERC-4337 EntryPoint v0.7 (AA Bot)",
+                "0x5ff137d4b0fdcd49dcd4dc17ae2aa8f821b42f34": "ERC-4337 EntryPoint v0.6 (AA Bot)",
+                # Lightchain Mainnet (9200)
+                "0x1f94c0a6cf48d3075f9713a79f87fa4eedaf7021": "Uniswap-style router (Lightchain)",
+                "0xba502917c3f7233f9100f9430f4048a224a7d8de": "Uniswap-style factory (Lightchain)",
+            }
 
-        results = {
-            "eth_code": None, "eth_tx": None,
-            "lcai_code": None, "lcai_tx": None,
-            "txlist": None, "tokentx": None,
-            "lc_txlist": None, "lc_tokentx": None,
-        }
+            results = {
+                "eth_code": None, "eth_tx": None,
+                "lcai_code": None, "lcai_tx": None,
+                "txlist": None, "tokentx": None,
+                "lc_txlist": None, "lc_tokentx": None,
+            }
 
-        def _fetch(key, rpc, method, params):
-            results[key] = _rpc_call(rpc, method, params)
+            def _fetch(key, rpc, method, params):
+                results[key] = _rpc_call(rpc, method, params)
 
-        ETHERSCAN_KEY = os.environ.get("ETHERSCAN_API_KEY", "")
-        key_param = f"&apikey={ETHERSCAN_KEY}" if ETHERSCAN_KEY else ""
+            ETHERSCAN_KEY = os.environ.get("ETHERSCAN_API_KEY", "")
+            key_param = f"&apikey={ETHERSCAN_KEY}" if ETHERSCAN_KEY else ""
 
-        def _etherscan_fetch(action, key):
-            """Fetch txlist or tokentx from Etherscan into results[key]."""
-            try:
-                url = (
-                    "https://api.etherscan.io/v2/api"
-                    "?chainid=1"
-                    f"&module=account&action={action}"
-                    f"&address={address}"
-                    "&startblock=0&endblock=99999999"
-                    f"&page=1&offset=50&sort=desc{key_param}"
-                )
-                req = _ur.Request(url, headers={"User-Agent": "OrcaGuard/1.0"})
-                with _ur.urlopen(req, timeout=10) as r:
-                    data = json.loads(r.read())
-                msg = data.get("message", "")
-                if data.get("status") == "1":
-                    results[key] = data.get("result", [])
-                elif "No transactions" in msg or "No records" in msg:
-                    results[key] = []   # confirmed empty, not an error
-                else:
-                    print(f"  [Etherscan/{action}] status={data.get('status')} msg={msg}")
-                    results[key] = None
-            except Exception as e:
-                print(f"  [Etherscan/{action}] exception: {e}")
-                results[key] = None
-
-        def _lightscan_activity():
-            """Recent Lightchain txs + token transfers via Lightscan (Blockscout)."""
-            try:
-                base = "https://mainnet.lightscan.app/api/v2"
-                # Normal txs
-                req = _ur.Request(
-                    f"{base}/addresses/{address}/transactions",
-                    headers={"User-Agent": "OrcaGuard/1.0", "Accept": "application/json"},
-                )
-                with _ur.urlopen(req, timeout=12) as r:
-                    d = json.loads(r.read())
-                items = d.get("items") or []
-                # Normalize to Etherscan-like {to: ...} for DEX hit counting
-                results["lc_txlist"] = [
-                    {"to": ((it.get("to") or {}).get("hash") or it.get("to") or "")}
-                    for it in items[:50]
-                ]
-            except Exception as e:
-                print(f"  [bot/lc_tx] {e}")
-                results["lc_txlist"] = None
-            try:
-                base = "https://mainnet.lightscan.app/api/v2"
-                req = _ur.Request(
-                    f"{base}/addresses/{address}/token-transfers?type=ERC-20",
-                    headers={"User-Agent": "OrcaGuard/1.0", "Accept": "application/json"},
-                )
-                with _ur.urlopen(req, timeout=12) as r:
-                    d = json.loads(r.read())
-                items = d.get("items") or []
-                norm = []
-                for it in items[:50]:
-                    tok = it.get("token") or {}
-                    norm.append({
-                        "tokenSymbol": tok.get("symbol") or "?",
-                        "to": ((it.get("to") or {}).get("hash") or ""),
-                        "from": ((it.get("from") or {}).get("hash") or ""),
-                        "contractAddress": tok.get("address_hash") or tok.get("address") or "",
-                    })
-                results["lc_tokentx"] = norm
-            except Exception as e:
-                print(f"  [bot/lc_tok] {e}")
-                results["lc_tokentx"] = None
-
-        # Start all threads in parallel — RPC + Etherscan + Lightscan
-        rpc_threads = [
-            threading.Thread(target=_fetch, args=("eth_code",  ETH_RPC,  "eth_getCode",             [address, "latest"]), daemon=True),
-            threading.Thread(target=_fetch, args=("eth_tx",    ETH_RPC,  "eth_getTransactionCount", [address, "latest"]), daemon=True),
-            threading.Thread(target=_fetch, args=("lcai_code", LCAI_RPC, "eth_getCode",             [address, "latest"]), daemon=True),
-            threading.Thread(target=_fetch, args=("lcai_tx",   LCAI_RPC, "eth_getTransactionCount", [address, "latest"]), daemon=True),
-        ]
-        es_txlist  = threading.Thread(target=_etherscan_fetch, args=("txlist",  "txlist"),  daemon=True)
-        es_tokentx = threading.Thread(target=_etherscan_fetch, args=("tokentx", "tokentx"), daemon=True)
-        ls_act     = threading.Thread(target=_lightscan_activity, daemon=True)
-
-        for t in rpc_threads: t.start()
-        es_txlist.start()
-        es_tokentx.start()
-        ls_act.start()
-        # Wait only for fast RPC calls before responding to user
-        for t in rpc_threads: t.join(timeout=8)
-
-        eth_contract  = bool(results["eth_code"]  and len(results["eth_code"])  > 4)
-        eth_tx        = int(results["eth_tx"],  16) if results["eth_tx"]  else 0
-        lcai_contract = bool(results["lcai_code"] and len(results["lcai_code"]) > 4)
-        lcai_tx       = int(results["lcai_tx"], 16) if results["lcai_tx"] else 0
-
-        import uuid
-        job_id = str(uuid.uuid4())
-        _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "bot", "address": address, "wallet": _wallet})
-
-        # Send jobId immediately — explorers + AIVM run fully in background
-        self._send_json({
-            "ok": True, "jobId": job_id,
-            "etherscanUrl": f"https://etherscan.io/address/{address}",
-            "lightscanUrl": f"https://mainnet.lightscan.app/address/{address}",
-            "remaining":    remaining,
-        })
-
-        # Capture locals for background thread
-        _es_txlist  = es_txlist
-        _es_tokentx = es_tokentx
-        _ls_act     = ls_act
-        _results    = results
-        _eth_tx     = eth_tx
-        _lcai_tx    = lcai_tx
-        _eth_c      = eth_contract
-        _lcai_c     = lcai_contract
-        _DEX        = DEX_ROUTERS
-
-        def _run():
-            # Wait for explorer fetches
-            _es_txlist.join(timeout=12)
-            _es_tokentx.join(timeout=12)
-            _ls_act.join(timeout=14)
-
-            txlist  = _results.get("txlist")  or []
-            tokentx = _results.get("tokentx") or []
-            lc_txlist  = _results.get("lc_txlist") or []
-            lc_tokentx = _results.get("lc_tokentx") or []
-
-            # DEX router hits — ETH + Lightchain
-            dex_hits = {}
-            for tx in list(txlist) + list(lc_txlist):
-                to = (tx.get("to") or "").lower()
-                if to in _DEX:
-                    name = _DEX[to]
-                    dex_hits[name] = dex_hits.get(name, 0) + 1
-
-            def _token_summary(rows, label):
-                token_summary = {}
-                for tx in rows:
-                    symbol   = tx.get("tokenSymbol", "?")
-                    is_in    = (tx.get("to", "").lower() == address.lower())
-                    contract = (tx.get("contractAddress") or "").lower()
-                    if not contract:
-                        continue
-                    if contract not in token_summary:
-                        token_summary[contract] = {"symbol": symbol, "in": 0, "out": 0}
-                    if is_in:
-                        token_summary[contract]["in"] += 1
+            def _etherscan_fetch(action, key):
+                """Fetch txlist or tokentx from Etherscan into results[key]."""
+                try:
+                    url = (
+                        "https://api.etherscan.io/v2/api"
+                        "?chainid=1"
+                        f"&module=account&action={action}"
+                        f"&address={address}"
+                        "&startblock=0&endblock=99999999"
+                        f"&page=1&offset=50&sort=desc{key_param}"
+                    )
+                    req = _ur.Request(url, headers={"User-Agent": "OrcaGuard/1.0"})
+                    with _ur.urlopen(req, timeout=10) as r:
+                        data = json.loads(r.read())
+                    msg = data.get("message", "")
+                    if data.get("status") == "1":
+                        results[key] = data.get("result", [])
+                    elif "No transactions" in msg or "No records" in msg:
+                        results[key] = []   # confirmed empty, not an error
                     else:
-                        token_summary[contract]["out"] += 1
-                if token_summary:
-                    top = sorted(token_summary.items(), key=lambda x: x[1]["in"] + x[1]["out"], reverse=True)[:5]
-                    return f"{label}: " + ", ".join(
-                        f"{v['symbol']} ({v['in']} in / {v['out']} out)" for _, v in top)
-                return None
+                        print(f"  [Etherscan/{action}] status={data.get('status')} msg={msg}")
+                        results[key] = None
+                except Exception as e:
+                    print(f"  [Etherscan/{action}] exception: {e}")
+                    results[key] = None
 
-            if dex_hits:
-                dex_line = "DEX/router calls (ETH+Lightchain samples): " + ", ".join(
-                    f"{v}x {k}" for k, v in dex_hits.items())
-            elif _results.get("txlist") is not None or _results.get("lc_txlist") is not None:
-                dex_line = "Sampled recent txs on ETH/Lightchain: no known DEX router calls detected"
-            else:
-                dex_line = "DEX activity data unavailable"
+            def _lightscan_activity():
+                """Recent Lightchain txs + token transfers via Lightscan (Blockscout)."""
+                try:
+                    base = "https://mainnet.lightscan.app/api/v2"
+                    # Normal txs
+                    req = _ur.Request(
+                        f"{base}/addresses/{address}/transactions",
+                        headers={"User-Agent": "OrcaGuard/1.0", "Accept": "application/json"},
+                    )
+                    with _ur.urlopen(req, timeout=12) as r:
+                        d = json.loads(r.read())
+                    items = d.get("items") or []
+                    # Normalize to Etherscan-like {to: ...} for DEX hit counting
+                    results["lc_txlist"] = [
+                        {"to": ((it.get("to") or {}).get("hash") or it.get("to") or "")}
+                        for it in items[:50]
+                    ]
+                except Exception as e:
+                    print(f"  [bot/lc_tx] {e}")
+                    results["lc_txlist"] = None
+                try:
+                    base = "https://mainnet.lightscan.app/api/v2"
+                    req = _ur.Request(
+                        f"{base}/addresses/{address}/token-transfers?type=ERC-20",
+                        headers={"User-Agent": "OrcaGuard/1.0", "Accept": "application/json"},
+                    )
+                    with _ur.urlopen(req, timeout=12) as r:
+                        d = json.loads(r.read())
+                    items = d.get("items") or []
+                    norm = []
+                    for it in items[:50]:
+                        tok = it.get("token") or {}
+                        norm.append({
+                            "tokenSymbol": tok.get("symbol") or "?",
+                            "to": ((it.get("to") or {}).get("hash") or ""),
+                            "from": ((it.get("from") or {}).get("hash") or ""),
+                            "contractAddress": tok.get("address_hash") or tok.get("address") or "",
+                        })
+                    results["lc_tokentx"] = norm
+                except Exception as e:
+                    print(f"  [bot/lc_tok] {e}")
+                    results["lc_tokentx"] = None
 
-            eth_tok_line = _token_summary(tokentx, "Ethereum ERC-20 activity (sample)")
-            lc_tok_line  = _token_summary(lc_tokentx, "Lightchain ERC-20 activity (sample)")
-            if not eth_tok_line:
-                eth_tok_line = (
-                    "Ethereum ERC-20: none in sample"
-                    if _results.get("tokentx") is not None
-                    else "Ethereum ERC-20 data unavailable"
+            # Start all threads in parallel — RPC + Etherscan + Lightscan
+            rpc_threads = [
+                threading.Thread(target=_fetch, args=("eth_code",  ETH_RPC,  "eth_getCode",             [address, "latest"]), daemon=True),
+                threading.Thread(target=_fetch, args=("eth_tx",    ETH_RPC,  "eth_getTransactionCount", [address, "latest"]), daemon=True),
+                threading.Thread(target=_fetch, args=("lcai_code", LCAI_RPC, "eth_getCode",             [address, "latest"]), daemon=True),
+                threading.Thread(target=_fetch, args=("lcai_tx",   LCAI_RPC, "eth_getTransactionCount", [address, "latest"]), daemon=True),
+            ]
+            es_txlist  = threading.Thread(target=_etherscan_fetch, args=("txlist",  "txlist"),  daemon=True)
+            es_tokentx = threading.Thread(target=_etherscan_fetch, args=("tokentx", "tokentx"), daemon=True)
+            ls_act     = threading.Thread(target=_lightscan_activity, daemon=True)
+
+            for t in rpc_threads: t.start()
+            es_txlist.start()
+            es_tokentx.start()
+            ls_act.start()
+            # Wait only for fast RPC calls before responding to user
+            for t in rpc_threads: t.join(timeout=8)
+
+            eth_contract  = bool(results["eth_code"]  and len(results["eth_code"])  > 4)
+            eth_tx        = int(results["eth_tx"],  16) if results["eth_tx"]  else 0
+            lcai_contract = bool(results["lcai_code"] and len(results["lcai_code"]) > 4)
+            lcai_tx       = int(results["lcai_tx"], 16) if results["lcai_tx"] else 0
+
+            import uuid
+            job_id = str(uuid.uuid4())
+            _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "bot", "address": address, "wallet": _wallet})
+
+            # Send jobId immediately — explorers + AIVM run fully in background
+            self._send_json({
+                "ok": True, "jobId": job_id,
+                "etherscanUrl": f"https://etherscan.io/address/{address}",
+                "lightscanUrl": f"https://mainnet.lightscan.app/address/{address}",
+                "remaining":    remaining,
+            })
+
+            # Capture locals for background thread
+            _es_txlist  = es_txlist
+            _es_tokentx = es_tokentx
+            _ls_act     = ls_act
+            _results    = results
+            _eth_tx     = eth_tx
+            _lcai_tx    = lcai_tx
+            _eth_c      = eth_contract
+            _lcai_c     = lcai_contract
+            _DEX        = DEX_ROUTERS
+
+            def _run():
+                # Wait for explorer fetches
+                _es_txlist.join(timeout=12)
+                _es_tokentx.join(timeout=12)
+                _ls_act.join(timeout=14)
+
+                txlist  = _results.get("txlist")  or []
+                tokentx = _results.get("tokentx") or []
+                lc_txlist  = _results.get("lc_txlist") or []
+                lc_tokentx = _results.get("lc_tokentx") or []
+
+                # DEX router hits — ETH + Lightchain
+                dex_hits = {}
+                for tx in list(txlist) + list(lc_txlist):
+                    to = (tx.get("to") or "").lower()
+                    if to in _DEX:
+                        name = _DEX[to]
+                        dex_hits[name] = dex_hits.get(name, 0) + 1
+
+                def _token_summary(rows, label):
+                    token_summary = {}
+                    for tx in rows:
+                        symbol   = tx.get("tokenSymbol", "?")
+                        is_in    = (tx.get("to", "").lower() == address.lower())
+                        contract = (tx.get("contractAddress") or "").lower()
+                        if not contract:
+                            continue
+                        if contract not in token_summary:
+                            token_summary[contract] = {"symbol": symbol, "in": 0, "out": 0}
+                        if is_in:
+                            token_summary[contract]["in"] += 1
+                        else:
+                            token_summary[contract]["out"] += 1
+                    if token_summary:
+                        top = sorted(token_summary.items(), key=lambda x: x[1]["in"] + x[1]["out"], reverse=True)[:5]
+                        return f"{label}: " + ", ".join(
+                            f"{v['symbol']} ({v['in']} in / {v['out']} out)" for _, v in top)
+                    return None
+
+                if dex_hits:
+                    dex_line = "DEX/router calls (ETH+Lightchain samples): " + ", ".join(
+                        f"{v}x {k}" for k, v in dex_hits.items())
+                elif _results.get("txlist") is not None or _results.get("lc_txlist") is not None:
+                    dex_line = "Sampled recent txs on ETH/Lightchain: no known DEX router calls detected"
+                else:
+                    dex_line = "DEX activity data unavailable"
+
+                eth_tok_line = _token_summary(tokentx, "Ethereum ERC-20 activity (sample)")
+                lc_tok_line  = _token_summary(lc_tokentx, "Lightchain ERC-20 activity (sample)")
+                if not eth_tok_line:
+                    eth_tok_line = (
+                        "Ethereum ERC-20: none in sample"
+                        if _results.get("tokentx") is not None
+                        else "Ethereum ERC-20 data unavailable"
+                    )
+                if not lc_tok_line:
+                    lc_tok_line = (
+                        "Lightchain ERC-20: none in sample"
+                        if _results.get("lc_tokentx") is not None
+                        else "Lightchain ERC-20 data unavailable"
+                    )
+
+                chain_s = (
+                    f"Ethereum: {'Smart contract' if _eth_c else 'Regular wallet'}, "
+                    f"{_eth_tx:,} outbound transactions (nonce)\n"
+                    f"Lightchain Mainnet (9200): {'Smart contract' if _lcai_c else 'Regular wallet'}, "
+                    f"{_lcai_tx:,} outbound transactions (nonce)\n"
+                    f"{dex_line}\n"
+                    f"{eth_tok_line}\n"
+                    f"{lc_tok_line}"
                 )
-            if not lc_tok_line:
-                lc_tok_line = (
-                    "Lightchain ERC-20: none in sample"
-                    if _results.get("lc_tokentx") is not None
-                    else "Lightchain ERC-20 data unavailable"
-                )
 
-            chain_s = (
-                f"Ethereum: {'Smart contract' if _eth_c else 'Regular wallet'}, "
-                f"{_eth_tx:,} outbound transactions (nonce)\n"
-                f"Lightchain Mainnet (9200): {'Smart contract' if _lcai_c else 'Regular wallet'}, "
-                f"{_lcai_tx:,} outbound transactions (nonce)\n"
-                f"{dex_line}\n"
-                f"{eth_tok_line}\n"
-                f"{lc_tok_line}"
-            )
+                prompt = f"""Analyze this EVM wallet on Ethereum and/or Lightchain Mainnet and determine if it is a trading bot or a human trader.
 
-            prompt = f"""Analyze this EVM wallet on Ethereum and/or Lightchain Mainnet and determine if it is a trading bot or a human trader.
+    Address: {address}
 
-Address: {address}
+    On-chain data collected from Etherscan, Lightscan, and RPC nodes:
+    {chain_s}
 
-On-chain data collected from Etherscan, Lightscan, and RPC nodes:
-{chain_s}
+    RULES you must follow:
+    1. Zero transactions is NOT evidence of a bot. A wallet with 0 transactions is new or unused — answer UNCLEAR.
+    2. Base your verdict only on the data shown above. Do not invent facts.
+    3. If data is missing or unavailable, acknowledge it and lean toward UNCLEAR.
+    4. Be decisive when the evidence is strong — do not hedge if the data clearly points one way.
+    5. Lightchain activity (the Lightchain router, Filament, token transfers) counts the same as Ethereum DEX activity for bot patterns.
 
-RULES you must follow:
-1. Zero transactions is NOT evidence of a bot. A wallet with 0 transactions is new or unused — answer UNCLEAR.
-2. Base your verdict only on the data shown above. Do not invent facts.
-3. If data is missing or unavailable, acknowledge it and lean toward UNCLEAR.
-4. Be decisive when the evidence is strong — do not hedge if the data clearly points one way.
-5. Lightchain activity (the Lightchain router, Filament, token transfers) counts the same as Ethereum DEX activity for bot patterns.
+    DEFINITIVE BOT signals — if any of these are present, verdict is BOT:
+    - Address is a smart contract (deployed bytecode) on either chain
+    - 3 or more transactions in the last 50 going to ERC-4337 EntryPoint contracts — humans do NOT manually submit UserOperations repeatedly; this is always automated
+    - Nonce over 1000 with all activity concentrated on one or two routers
 
-DEFINITIVE BOT signals — if any of these are present, verdict is BOT:
-- Address is a smart contract (deployed bytecode) on either chain
-- 3 or more transactions in the last 50 going to ERC-4337 EntryPoint contracts — humans do NOT manually submit UserOperations repeatedly; this is always automated
-- Nonce over 1000 with all activity concentrated on one or two routers
+    LIKELY BOT signals:
+    - Majority of transactions going to DEX routers (Uniswap, 1inch, SushiSwap, 0x, the Lightchain router) with no other activity
+    - High nonce (200+) with only swap/trade transactions
 
-LIKELY BOT signals:
-- Majority of transactions going to DEX routers (Uniswap, 1inch, SushiSwap, 0x, the Lightchain router) with no other activity
-- High nonce (200+) with only swap/trade transactions
+    Human signals:
+    - Low to moderate transaction count with a mix of activity types
+    - Token approvals, NFTs, governance votes, transfers — not just swaps
+    - Activity spread across multiple protocols and token types
 
-Human signals:
-- Low to moderate transaction count with a mix of activity types
-- Token approvals, NFTs, governance votes, transfers — not just swaps
-- Activity spread across multiple protocols and token types
+    Verdict must be exactly one of: BOT / LIKELY BOT / UNCLEAR / LIKELY HUMAN / HUMAN
 
-Verdict must be exactly one of: BOT / LIKELY BOT / UNCLEAR / LIKELY HUMAN / HUMAN
+    Format your response as:
+    VERDICT: [label]
+    [2-3 sentences citing the specific numbers from the data above]
+    What to watch for: [one practical note for someone interacting with this address]"""
 
-Format your response as:
-VERDICT: [label]
-[2-3 sentences citing the specific numbers from the data above]
-What to watch for: [one practical note for someone interacting with this address]"""
+                try:
+                    answer = run_inference(prompt)
+                    _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "bot"})
+                except Exception as e:
+                    _refund_ai(_ai_ip, _wallet)
+                    _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
 
-            try:
-                answer = run_inference(prompt)
-                _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "bot"})
-            except Exception as e:
-                _refund_ai(_ai_ip, _wallet)
-                _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
-
-        threading.Thread(target=_run, daemon=True).start()
+            _finish_ai(token, _run)
+        finally:
+            _abandon_ai(token)
 
 
     def _handle_scan_airdrops(self):
@@ -2237,84 +2319,90 @@ What to watch for: [one practical note for someone interacting with this address
                 "message": "Sign with your wallet to run the AI check.",
             })
             return
-        allowed, remaining = _allow_ai(_get_client_ip(self), wallet)
-        if not allowed:
-            self._send_json({
-                "ok": True,
-                "flagged": flagged[:10],
-                "clean": len(clean),
-                "total": len(all_tokens),
-                "ethCount": eth_n,
-                "lightchainCount": lc_n,
-                "aiUsed": False,
-                "limitReached": True,
-                "tokens": all_tokens[:40],
-                "message": (
-                    f"Found {len(flagged)} suspicious token(s) by name. "
-                    f"AI daily limit reached — showing name-based flags only. "
-                    + _summary_msg(True)
-                ),
-            })
+        token = _begin_ai(self)
+        if token is None:
             return
-
-        to_analyze = flagged[:8]
-        token_list = "\n".join(
-            f"- [{t['chain']}] {t['name']} ({t['symbol']}) — {t['contract']}"
-            for t in to_analyze
-        )
-        prompt = f"""A crypto wallet received these ERC-20 tokens (possible airdrops) on Ethereum and/or Lightchain Mainnet.
-Analyze each and say whether it is likely a SCAM AIRDROP or POSSIBLY LEGITIMATE.
-
-Wallet: {address}
-Tokens:
-{token_list}
-
-Known-good Lightchain community tokens (do NOT call these scams if listed: KEIKO, WLCAI, the Lightchain router, factory, or Filament infra) are already filtered out when possible.
-
-For each token:
-TOKEN: [chain] [name/symbol]
-VERDICT: SCAM AIRDROP or POSSIBLY LEGITIMATE
-REASON: [1 sentence]
-
-SUMMARY: [2-3 sentences — danger level + warn not to visit websites in token names or approve unknown contracts]"""
-
-        import uuid
-        job_id = str(uuid.uuid4())
-        _remember_job(job_id, {
-            "status": "pending", "ts": time.time(),
-            "type": "airdrop_scan",
-            "flagged": flagged, "clean": len(clean), "total": len(all_tokens),
-            "ethCount": eth_n, "lightchainCount": lc_n,
-            "wallet": wallet,
-        })
-
-        def _run():
-            try:
-                answer = run_inference(prompt)
-                _remember_job(job_id, {
-                    "status": "done", "ts": time.time(),
-                    "answer": answer,
-                    "type": "airdrop_scan",
+        try:
+            allowed, remaining = _allow_ai(_get_client_ip(self), wallet)
+            if not allowed:
+                self._send_json({
+                    "ok": True,
                     "flagged": flagged[:10],
                     "clean": len(clean),
                     "total": len(all_tokens),
                     "ethCount": eth_n,
                     "lightchainCount": lc_n,
-                    "message": _summary_msg(True),
+                    "aiUsed": False,
+                    "limitReached": True,
+                    "tokens": all_tokens[:40],
+                    "message": (
+                        f"Found {len(flagged)} suspicious token(s) by name. "
+                        f"AI daily limit reached — showing name-based flags only. "
+                        + _summary_msg(True)
+                    ),
                 })
-            except Exception as e:
-                _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
+                return
 
-        threading.Thread(target=_run, daemon=True).start()
-        self._send_json({
-            "ok": True,
-            "jobId": job_id,
-            "flaggedCount": len(flagged),
-            "total": len(all_tokens),
-            "ethCount": eth_n,
-            "lightchainCount": lc_n,
-            "remaining": remaining,
-        })
+            to_analyze = flagged[:8]
+            token_list = "\n".join(
+                f"- [{t['chain']}] {t['name']} ({t['symbol']}) — {t['contract']}"
+                for t in to_analyze
+            )
+            prompt = f"""A crypto wallet received these ERC-20 tokens (possible airdrops) on Ethereum and/or Lightchain Mainnet.
+    Analyze each and say whether it is likely a SCAM AIRDROP or POSSIBLY LEGITIMATE.
+
+    Wallet: {address}
+    Tokens:
+    {token_list}
+
+    Known-good Lightchain community tokens (do NOT call these scams if listed: KEIKO, WLCAI, the Lightchain router, factory, or Filament infra) are already filtered out when possible.
+
+    For each token:
+    TOKEN: [chain] [name/symbol]
+    VERDICT: SCAM AIRDROP or POSSIBLY LEGITIMATE
+    REASON: [1 sentence]
+
+    SUMMARY: [2-3 sentences — danger level + warn not to visit websites in token names or approve unknown contracts]"""
+
+            import uuid
+            job_id = str(uuid.uuid4())
+            _remember_job(job_id, {
+                "status": "pending", "ts": time.time(),
+                "type": "airdrop_scan",
+                "flagged": flagged, "clean": len(clean), "total": len(all_tokens),
+                "ethCount": eth_n, "lightchainCount": lc_n,
+                "wallet": wallet,
+            })
+
+            def _run():
+                try:
+                    answer = run_inference(prompt)
+                    _remember_job(job_id, {
+                        "status": "done", "ts": time.time(),
+                        "answer": answer,
+                        "type": "airdrop_scan",
+                        "flagged": flagged[:10],
+                        "clean": len(clean),
+                        "total": len(all_tokens),
+                        "ethCount": eth_n,
+                        "lightchainCount": lc_n,
+                        "message": _summary_msg(True),
+                    })
+                except Exception as e:
+                    _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
+
+            _finish_ai(token, _run)
+            self._send_json({
+                "ok": True,
+                "jobId": job_id,
+                "flaggedCount": len(flagged),
+                "total": len(all_tokens),
+                "ethCount": eth_n,
+                "lightchainCount": lc_n,
+                "remaining": remaining,
+            })
+        finally:
+            _abandon_ai(token)
 
 
 # ════════════════════════════════════════════════════════════════════════
