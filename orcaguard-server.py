@@ -724,6 +724,7 @@ def quick_url_check(url: str) -> dict:
 AI_DAILY_LIMIT = 12
 _ip_usage      = {}   # { ip: {"count": N, "date": "YYYY-MM-DD"} }
 _ip_lock       = threading.Lock()
+_usage_loaded  = False
 
 # Scoped CORS (open-endpoints polish 2026-08-22)
 _CORS_ORIGINS = [o.strip() for o in os.environ.get(
@@ -745,25 +746,62 @@ def _ip_ok(value) -> bool:
     except ValueError:
         return False
 
+def _peer_is_proxy(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address((ip or "").strip())
+    except ValueError:
+        return False
+    return bool(addr.is_private or addr.is_loopback or addr.is_link_local)
+
 def _get_client_ip(handler) -> str:
-    """CF-Connecting-IP, else the last valid X-Forwarded-For hop, else the peer."""
-    cf = (handler.headers.get("CF-Connecting-IP") or "").strip()
-    if _ip_ok(cf):
-        return cf
-    last = ""
-    for hop in (handler.headers.get("X-Forwarded-For") or "").split(","):
-        hop = hop.strip()
-        if _ip_ok(hop):
-            last = hop
-    if last:
-        return last
-    return handler.client_address[0] if handler.client_address else "0"
+    """Use a forwarded hop only when the direct peer is a proxy. A made-up header is ignored."""
+    peer = handler.client_address[0] if handler.client_address else ""
+    if _peer_is_proxy(peer):
+        last = ""
+        for hop in (handler.headers.get("X-Forwarded-For") or "").split(","):
+            hop = hop.strip()
+            if _ip_ok(hop):
+                last = hop
+        if last:
+            return last
+    return peer or "0"
+
+def _usage_path() -> str:
+    return os.path.join(_data_dir(), "ai-usage.json")
+
+def _load_usage():
+    global _usage_loaded
+    if _usage_loaded:
+        return
+    today = time.strftime("%Y-%m-%d")
+    try:
+        with open(_usage_path(), "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        raw = {}
+    if isinstance(raw, dict):
+        for key, rec in raw.items():
+            if isinstance(rec, dict) and rec.get("date") == today:
+                try:
+                    count = int(rec.get("count") or 0)
+                except (TypeError, ValueError):
+                    count = 0
+                _ip_usage[str(key)] = {"count": count, "date": today}
+    _usage_loaded = True
+
+def _save_usage():
+    path = _usage_path()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(_ip_usage, fh)
+    os.replace(tmp, path)
 
 def _allow_ai(ip: str, wallet: str) -> tuple[bool, int]:
     """12 free AI checks per wallet and per IP. Deducts both only if both have room."""
     today = time.strftime("%Y-%m-%d")
     keys = ("ip:" + ip, "w:" + (wallet or "").lower())
     with _ip_lock:
+        _load_usage()
         recs = []
         for key in keys:
             rec = _ip_usage.get(key)
@@ -776,16 +814,19 @@ def _allow_ai(ip: str, wallet: str) -> tuple[bool, int]:
         for rec in recs:
             rec["count"] += 1
         remaining = min(AI_DAILY_LIMIT - rec["count"] for rec in recs)
+        _save_usage()
         return True, remaining
 
 def _refund_ai(ip: str, wallet: str) -> None:
     """Give back a quota slot when the AI call failed and produced no answer."""
     keys = ("ip:" + (ip or ""), "w:" + (wallet or "").lower())
     with _ip_lock:
+        _load_usage()
         for key in keys:
             rec = _ip_usage.get(key)
             if rec and rec.get("count", 0) > 0:
                 rec["count"] -= 1
+        _save_usage()
 
 _sig_used = {}
 _sig_lock = threading.Lock()

@@ -77,6 +77,36 @@ class SignedCheckTests(unittest.TestCase):
         og._remember_job("job-1", {"status": "done", "ts": time.time(), "answer": "hello"})
         self.assertEqual(og._jobs["job-1"]["wallet"], "0x" + "ab" * 20)
 
+    def test_a_made_up_header_does_not_change_the_caller(self):
+        class Fake:
+            def __init__(self, peer, headers):
+                self.client_address = (peer, 9)
+                self.headers = headers
+        direct = Fake("8.8.8.8", {
+            "CF-Connecting-IP": "1.2.3.4",
+            "X-Forwarded-For": "1.2.3.5",
+        })
+        self.assertEqual(og._get_client_ip(direct), "8.8.8.8")
+        proxied = Fake("10.0.0.4", {
+            "CF-Connecting-IP": "1.2.3.4",
+            "X-Forwarded-For": "8.8.4.4, 10.1.1.1",
+        })
+        self.assertEqual(og._get_client_ip(proxied), "10.1.1.1")
+
+    def test_daily_limit_survives_a_restart(self):
+        from eth_account import Account
+        wallet = Account.create().address.lower()
+        ip = "203.0.113.50"
+        for _ in range(og.AI_DAILY_LIMIT):
+            ok, _remaining = og._allow_ai(ip, wallet)
+            self.assertTrue(ok)
+        ok, _remaining = og._allow_ai(ip, wallet)
+        self.assertFalse(ok)
+        og._usage_loaded = False
+        og._ip_usage.clear()
+        ok2, _remaining = og._allow_ai(ip, wallet)
+        self.assertFalse(ok2)
+
 
 if __name__ == "__main__":
     unittest.main()
