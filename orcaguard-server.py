@@ -787,25 +787,67 @@ def _refund_ai(ip: str, wallet: str) -> None:
             if rec and rec.get("count", 0) > 0:
                 rec["count"] -= 1
 
-_sig_used = set()
+_sig_used = {}
 _sig_lock = threading.Lock()
+_sig_loaded = False
 _AUTH_MAX_AGE = 600
 _MAX_BODY = 1_048_576
 
 def _sha256(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
-def _use_sig(signature: str) -> bool:
-    sig = (signature or "").strip().lower()
-    if not sig:
+def _data_dir() -> str:
+    base = os.environ.get("DATA_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".data")
+    os.makedirs(base, exist_ok=True)
+    return base
+
+def _load_sig_store():
+    global _sig_loaded
+    if _sig_loaded:
+        return
+    path = os.path.join(_data_dir(), "used-signatures.json")
+    now = time.time()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    kept = {}
+    for key, expiry in raw.items():
+        try:
+            exp = float(expiry)
+        except (TypeError, ValueError):
+            continue
+        if exp > now:
+            kept[str(key)] = exp
+    _sig_used.clear()
+    _sig_used.update(kept)
+    _sig_loaded = True
+
+def _save_sig_store():
+    path = os.path.join(_data_dir(), "used-signatures.json")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(_sig_used, fh)
+    os.replace(tmp, path)
+
+def _use_sig(wallet: str, message: str, expiry: float) -> bool:
+    """Remember the wallet and the exact message until its own signed time has run out."""
+    if not wallet or not message:
         return False
+    key = hashlib.sha256((wallet.lower() + "\n" + message).encode("utf-8")).hexdigest()
+    now = time.time()
     with _sig_lock:
-        if sig in _sig_used:
+        _load_sig_store()
+        stale = [item for item, exp in _sig_used.items() if exp <= now]
+        for item in stale:
+            del _sig_used[item]
+        if key in _sig_used:
             return False
-        _sig_used.add(sig)
-        if len(_sig_used) > 8000:
-            _sig_used.clear()
-            _sig_used.add(sig)
+        _sig_used[key] = float(expiry)
+        _save_sig_store()
         return True
 
 def _auth_caller(data, action, extra):
@@ -835,7 +877,7 @@ def _auth_caller(data, action, extra):
         got = Account.recover_message(encode_defunct(text=message), signature=signature).lower()
     except Exception:
         return None, (401, "A wallet signature is required.")
-    if got != wallet or not _use_sig(signature):
+    if got != wallet or not _use_sig(wallet, message, ts + _AUTH_MAX_AGE):
         return None, (401, "A wallet signature is required.")
     return wallet, None
 
@@ -870,6 +912,19 @@ def _peek_ai_remaining(ip: str) -> int:
 SERVER_START = time.time()
 _jobs        = {}
 _jobs_lock   = threading.Lock()
+
+def _remember_job(job_id, fields):
+    """Store a job. A later update keeps the wallet that started it."""
+    with _jobs_lock:
+        prev = _jobs.get(job_id) or {}
+        merged = dict(fields)
+        if prev.get("wallet") and "wallet" not in merged:
+            merged["wallet"] = prev["wallet"]
+        _jobs[job_id] = merged
+        if len(_jobs) > 50:
+            oldest = sorted(_jobs.items(), key=lambda item: item[1].get("ts", 0))
+            for key, _ in oldest[:-50]:
+                del _jobs[key]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -983,12 +1038,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/job":
             qs     = parse_qs(parsed.query)
             job_id = qs.get("id", [""])[0].strip()
+            wallet = (qs.get("wallet", [""])[0] or "").strip().lower()
             with _jobs_lock:
                 job = _jobs.get(job_id)
-            if not job:
+            if not job or (job.get("wallet") or "") != wallet:
                 self._send_error("Job not found", 404)
                 return
-            self._send_json(job)
+            public = {key: value for key, value in job.items() if key != "wallet"}
+            self._send_json(public)
             return
 
         self._send_error("Not found", 404)
@@ -1043,23 +1100,15 @@ class Handler(BaseHTTPRequestHandler):
 
         import uuid
         job_id = str(uuid.uuid4())
-        with _jobs_lock:
-            _jobs[job_id] = {"status": "pending", "ts": time.time()}
+        _remember_job(job_id, {"status": "pending", "ts": time.time(), "wallet": _wallet})
 
         def _run():
             try:
                 answer = run_inference(question)
-                with _jobs_lock:
-                    _jobs[job_id] = {"status": "done", "ts": time.time(), "answer": answer}
+                _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer})
             except Exception as e:
                 _refund_ai(_ai_ip, _wallet)
-                with _jobs_lock:
-                    _jobs[job_id] = {"status": "error", "ts": time.time(), "error": "AI check failed."}
-            with _jobs_lock:
-                if len(_jobs) > 50:
-                    oldest = sorted(_jobs.items(), key=lambda x: x[1].get("ts", 0))
-                    for k, _ in oldest[:-50]:
-                        del _jobs[k]
+                _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
 
         threading.Thread(target=_run, daemon=True).start()
         self._send_json({"ok": True, "jobId": job_id, "remaining": remaining})
@@ -1163,8 +1212,7 @@ class Handler(BaseHTTPRequestHandler):
 
         import uuid
         job_id = str(uuid.uuid4())
-        with _jobs_lock:
-            _jobs[job_id] = {"status": "pending", "ts": time.time(), "type": "contract", "address": addr_norm}
+        _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "contract", "address": addr_norm, "wallet": _wallet})
 
         # Return jobId immediately — enrichment + AIVM run in background
         self._send_json({
@@ -1333,12 +1381,10 @@ Be direct. Protect the user from loss."""
                 # Append explorer links so the UI can still surface them if model omits
                 if _es_link not in answer:
                     answer = answer.rstrip() + f"\n\nReview on Etherscan: {_es_link}"
-                with _jobs_lock:
-                    _jobs[job_id] = {"status": "done", "ts": time.time(), "answer": answer, "type": "contract"}
+                _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "contract"})
             except Exception as e:
                 _refund_ai(_ai_ip, _wallet)
-                with _jobs_lock:
-                    _jobs[job_id] = {"status": "error", "ts": time.time(), "error": "AI check failed."}
+                _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -1398,18 +1444,15 @@ Structure:
 
         import uuid
         job_id = str(uuid.uuid4())
-        with _jobs_lock:
-            _jobs[job_id] = {"status": "pending", "ts": time.time(), "type": "url", "url": url}
+        _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "url", "url": url, "wallet": _wallet})
 
         def _run():
             try:
                 answer = run_inference(prompt)
-                with _jobs_lock:
-                    _jobs[job_id] = {"status": "done", "ts": time.time(), "answer": answer, "type": "url"}
+                _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "url"})
             except Exception as e:
                 _refund_ai(_ai_ip, _wallet)
-                with _jobs_lock:
-                    _jobs[job_id] = {"status": "error", "ts": time.time(), "error": "AI check failed."}
+                _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
 
         threading.Thread(target=_run, daemon=True).start()
         self._send_json({"ok": True, "quick": False, "jobId": job_id, "remaining": remaining})
@@ -1707,8 +1750,7 @@ Structure:
 
         import uuid
         job_id = str(uuid.uuid4())
-        with _jobs_lock:
-            _jobs[job_id] = {"status": "pending", "ts": time.time(), "type": "bot", "address": address}
+        _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "bot", "address": address, "wallet": _wallet})
 
         # Send jobId immediately — explorers + AIVM run fully in background
         self._send_json({
@@ -1838,12 +1880,10 @@ What to watch for: [one practical note for someone interacting with this address
 
             try:
                 answer = run_inference(prompt)
-                with _jobs_lock:
-                    _jobs[job_id] = {"status": "done", "ts": time.time(), "answer": answer, "type": "bot"}
+                _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "bot"})
             except Exception as e:
                 _refund_ai(_ai_ip, _wallet)
-                with _jobs_lock:
-                    _jobs[job_id] = {"status": "error", "ts": time.time(), "error": "AI check failed."}
+                _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -2131,32 +2171,30 @@ SUMMARY: [2-3 sentences — danger level + warn not to visit websites in token n
 
         import uuid
         job_id = str(uuid.uuid4())
-        with _jobs_lock:
-            _jobs[job_id] = {
-                "status": "pending", "ts": time.time(),
-                "type": "airdrop_scan",
-                "flagged": flagged, "clean": len(clean), "total": len(all_tokens),
-                "ethCount": eth_n, "lightchainCount": lc_n,
-            }
+        _remember_job(job_id, {
+            "status": "pending", "ts": time.time(),
+            "type": "airdrop_scan",
+            "flagged": flagged, "clean": len(clean), "total": len(all_tokens),
+            "ethCount": eth_n, "lightchainCount": lc_n,
+            "wallet": wallet,
+        })
 
         def _run():
             try:
                 answer = run_inference(prompt)
-                with _jobs_lock:
-                    _jobs[job_id] = {
-                        "status": "done", "ts": time.time(),
-                        "answer": answer,
-                        "type": "airdrop_scan",
-                        "flagged": flagged[:10],
-                        "clean": len(clean),
-                        "total": len(all_tokens),
-                        "ethCount": eth_n,
-                        "lightchainCount": lc_n,
-                        "message": _summary_msg(True),
-                    }
+                _remember_job(job_id, {
+                    "status": "done", "ts": time.time(),
+                    "answer": answer,
+                    "type": "airdrop_scan",
+                    "flagged": flagged[:10],
+                    "clean": len(clean),
+                    "total": len(all_tokens),
+                    "ethCount": eth_n,
+                    "lightchainCount": lc_n,
+                    "message": _summary_msg(True),
+                })
             except Exception as e:
-                with _jobs_lock:
-                    _jobs[job_id] = {"status": "error", "ts": time.time(), "error": "AI check failed."}
+                _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
 
         threading.Thread(target=_run, daemon=True).start()
         self._send_json({

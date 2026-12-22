@@ -1128,13 +1128,18 @@ function showResult(boxId, verdict, content, links) {
 }
 
 // ── Poll job ──────────────────────────────────────────────────────────
+function guardJobUrl(jobId) {
+  const wallet = window._guardWallet || '';
+  return BACKEND_URL + '/api/job?id=' + encodeURIComponent(jobId) + '&wallet=' + encodeURIComponent(wallet);
+}
+
 async function pollJob(jobId, onDone, onError, maxWait = 360000) {
   const start = Date.now();
   let notFoundStreak = 0;
   while (Date.now() - start < maxWait) {
     await new Promise(r => setTimeout(r, 3000));
     try {
-      const r = await fetch(BACKEND_URL + '/api/job?id=' + jobId);
+      const r = await fetch(guardJobUrl(jobId));
       if (r.status === 404) {
         // Job not found — server may have restarted
         notFoundStreak++;
@@ -1166,6 +1171,7 @@ async function signGuard(action, extra) {
   const account = accounts && accounts[0];
   if (!account) throw new Error('Connect a wallet to run an AI check.');
   const wallet = account.toLowerCase();
+  window._guardWallet = wallet;
   const message = 'OrcaGuard|' + action + '|' + wallet + '|' + Math.floor(Date.now() / 1000) + '|' + extra;
   const signature = await window.ethereum.request({
     method: 'personal_sign',
@@ -1613,7 +1619,7 @@ async function loadAuditHoldings(address) {
       el.innerHTML = '<div style="color:var(--muted)">Scanning…</div>';
       for (let i = 0; i < 20; i++) {
         await new Promise(function (res) { setTimeout(res, 2000); });
-        const jr = await fetch(BACKEND_URL + '/api/job?id=' + d.jobId);
+        const jr = await fetch(guardJobUrl(d.jobId));
         const jd = await jr.json();
         if (jd.tokens && jd.tokens.length) {
           el.innerHTML = _renderHoldingsList(jd.tokens);
@@ -1671,7 +1677,7 @@ async function scanAirdrops() {
     out.innerHTML = '<div style="color:var(--muted);font-size:18px;padding:10px 0">' + t('msg_airdrop_ai', {count: d.flaggedCount, job: d.jobId}) + '</div>';
     for (let i = 0; i < 60; i++) {
       await new Promise(res => setTimeout(res, 3000));
-      const jr = await fetch(BACKEND_URL + '/api/job?id=' + d.jobId);
+      const jr = await fetch(guardJobUrl(d.jobId));
       const jd = await jr.json();
       if (jd.status === 'done') {
         out.innerHTML = _renderScanResult(jd.answer, jd);
