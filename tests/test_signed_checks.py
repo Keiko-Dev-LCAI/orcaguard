@@ -119,6 +119,23 @@ class SignedCheckTests(unittest.TestCase):
         self.assertNotIn("person@example.com", text)
         self.assertIn("note", text)
 
+    def test_ai_client_log_leaves_out_a_wallet_and_email(self):
+        import io
+        import sys
+        from contextlib import redirect_stdout
+        root = os.path.join(os.path.dirname(__file__), "..")
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        import aivm_client
+        sample = "0x" + ("ef" * 20)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            aivm_client.print("note " + sample + " person@example.com")
+        text = buf.getvalue()
+        self.assertNotIn(sample, text)
+        self.assertNotIn("person@example.com", text)
+        self.assertIn("note", text)
+
 
 if __name__ == "__main__":
     unittest.main()

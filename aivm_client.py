@@ -14,10 +14,23 @@ Private key stays in env (LIGHTCHAIN_PRIVATE_KEY) — never log it.
 import base64
 import json
 import os
+import re
 import secrets
 import threading
 import time
 from urllib.parse import quote as url_quote
+
+_LOG_ADDR = re.compile(r"0x[a-fA-F0-9]{40}(?![a-fA-F0-9])")
+_LOG_MAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_builtin_print = print
+
+def print(*args, **kwargs):
+    """Keep wallet addresses and email addresses out of the AI client log."""
+    def scrub(value):
+        if not isinstance(value, str):
+            return value
+        return _LOG_MAIL.sub("[redacted]", _LOG_ADDR.sub("0x…", value))
+    _builtin_print(*(scrub(item) for item in args), **kwargs)
 
 AIVM_GATEWAY = "https://chat-api.mainnet.lightchain.ai"
 AIVM_RELAY = "wss://relay.mainnet.lightchain.ai/ws"
