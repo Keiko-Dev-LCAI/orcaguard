@@ -218,11 +218,12 @@
   <link rel="manifest" href="manifest.json">
   <meta name="theme-color" content="#00b4a2">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <script type="module">
+  <script src="./vendor/browser-process.js"></script>
+  <script src="./vendor/walletconnect-ethereum-provider-2.17.3.umd.js"></script>
+  <script>
     try {
-      const { EthereumProvider } = await import('./vendor/walletconnect-ethereum-provider-2.17.3.js');
-      window.WCEthereumProvider = EthereumProvider;
-    } catch(e) { console.warn('WalletConnect unavailable:', e); }
+      window.WCEthereumProvider = window['@walletconnect/ethereum-provider'].EthereumProvider;
+    } catch (e) { console.warn('WalletConnect unavailable:', e); }
   </script>
 </head>
 <body>
