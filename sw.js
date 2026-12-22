@@ -1,58 +1,33 @@
-// OrcaGuard service worker — offline shell cache for PWA install.
-// Network-first for navigations/API so safety data is never served stale;
-// cache-first only for static same-origin assets.
-const CACHE = 'orcaguard-v2';
-const SHELL = [
-  '/',
-  '/index.html',
-  '/manifest.json',
-  '/orca-mascot.png',
-  '/icon-192.png',
-  '/icon-512.png'
-];
+// OrcaGuard service worker. One build number names the cache.
+// Pages and files are fetched from the network first, so a new build
+// and a maintenance page are what the browser shows.
+const CACHE = 'orcaguard-2026-12-22-1';
 
-self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+self.addEventListener('install', (event) => {
+  event.waitUntil(self.skipWaiting());
 });
 
-self.addEventListener('activate', (e) => {
-  e.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
       .then(() => self.clients.claim())
   );
 });
 
-self.addEventListener('fetch', (e) => {
-  const req = e.request;
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-
-  // Never cache cross-origin (backend API, WalletConnect, explorers) — always go to network.
   if (url.origin !== self.location.origin) return;
 
-  // Navigations: network-first, fall back to cached shell when offline.
-  if (req.mode === 'navigate') {
-    e.respondWith(
-      fetch(req).then((r) => {
-        const copy = r.clone();
-        caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
-        return r;
-      }).catch(() => caches.match(req).then((m) => m || caches.match('/index.html')))
-    );
-    return;
-  }
-
-  // Static same-origin assets: cache-first, then update in the background.
-  e.respondWith(
-    caches.match(req).then((cached) => {
-      const fetched = fetch(req).then((r) => {
-        if (r && r.status === 200) {
-          const copy = r.clone();
-          caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
-        }
-        return r;
-      }).catch(() => cached);
-      return cached || fetched;
-    })
+  event.respondWith(
+    fetch(req).then((response) => {
+      if (response && response.ok) {
+        const copy = response.clone();
+        caches.open(CACHE).then((cache) => cache.put(req, copy)).catch(() => {});
+      }
+      return response;
+    }).catch(() => caches.match(req).then((cached) => cached || caches.match('/index.html')))
   );
 });
