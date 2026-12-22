@@ -181,11 +181,27 @@
       var got = (+EL().formatEther(swap.receivedLcai)).toLocaleString(undefined, { maximumFractionDigits: 2 });
       setMsg('');
       el('glw-result').classList.remove('glw-hidden');
-      el('glw-result').innerHTML =
-        '<div style="font-weight:700;color:#3ddc84;margin-bottom:8px">✅ Done — ' + got + ' native LCAI is on its way to your wallet</div>'
-        + '<div style="color:#9aa6b8;font-size:12px;margin-bottom:8px">It lands in a few minutes once the bridge relayer delivers.</div>'
-        + '<div><a href="https://etherscan.io/tx/' + swap.txHash + '" target="_blank" rel="noopener">Swap transaction ↗</a></div>'
-        + '<div style="margin-top:4px"><a href="https://etherscan.io/tx/' + bridge.txHash + '" target="_blank" rel="noopener">Bridge transaction ↗</a></div>';
+      el('glw-result').replaceChildren();
+      var title = document.createElement('div');
+      title.style.cssText = 'font-weight:700;color:#3ddc84;margin-bottom:8px';
+      title.textContent = '✅ Done — ' + got + ' native LCAI is on its way to your wallet';
+      var note = document.createElement('div');
+      note.style.cssText = 'color:#9aa6b8;font-size:12px;margin-bottom:8px';
+      note.textContent = 'It lands in a few minutes once the bridge relayer delivers.';
+      el('glw-result').appendChild(title);
+      el('glw-result').appendChild(note);
+      [['Swap transaction ↗', swap && swap.txHash], ['Bridge transaction ↗', bridge && bridge.txHash]].forEach(function (pair) {
+        if (!/^0x[0-9a-fA-F]{64}$/.test(pair[1] || '')) return;
+        var row = document.createElement('div');
+        if (pair[0].indexOf('Bridge') === 0) row.style.marginTop = '4px';
+        var link = document.createElement('a');
+        link.href = 'https://etherscan.io/tx/' + pair[1];
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.textContent = pair[0];
+        row.appendChild(link);
+        el('glw-result').appendChild(row);
+      });
     } catch (e) {
       var m = (e && (e.shortMessage || e.message)) || String(e);
       if (/reject|denied|4001/i.test(m)) setMsg('Cancelled — nothing was sent. Try again anytime.', true);

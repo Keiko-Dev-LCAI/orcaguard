@@ -1102,6 +1102,28 @@ function resetActionButtons() {
   if (lc && !lc.disabled) lc.textContent = t('audit_switch_lcai');
 }
 
+// ── Outside text is shown as text. One builder for links. ───────────────
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+function safeHttpUrl(url) {
+  const raw = String(url || '').trim();
+  if (!/^https?:\/\//i.test(raw)) return '';
+  if (/[\s"'<>]/.test(raw)) return '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.href;
+  } catch (e) {
+    return '';
+  }
+}
+
 // ── Result rendering ───────────────────────────────────────────────────
 function showResult(boxId, verdict, content, links) {
   const box = document.getElementById(boxId);
@@ -1115,11 +1137,15 @@ function showResult(boxId, verdict, content, links) {
               : verdict === 'caution' ? t('verdict_caution')
               : verdict === 'invalid' ? t('verdict_invalid')
               : t('verdict_analyzing');
-  let html = '<div class="verdict-badge">' + emoji + '</div>'
-           + '<div class="result-text">' + content + '</div>';
+  let html = '<div class="verdict-badge">' + esc(emoji) + '</div>'
+           + '<div class="result-text">' + esc(content) + '</div>';
   if (links && links.length) {
     html += '<div class="result-links">';
-    links.forEach(l => { html += '<a href="' + l + '" target="_blank" class="result-link">' + l.replace('https://', '') + '</a>'; });
+    links.forEach(l => {
+      const href = safeHttpUrl(l);
+      if (!href) return;
+      html += '<a href="' + esc(href) + '" target="_blank" rel="noopener" class="result-link">' + esc(href.replace(/^https?:\/\//, '')) + '</a>';
+    });
     html += '</div>';
   }
   box.className = 'result-box ' + cls;
@@ -1490,7 +1516,7 @@ async function connectWalletAudit() {
     document.getElementById('auditResults').style.display = 'block';
 
     const net = netInfo(chainId);
-    document.getElementById('auditNetwork').innerHTML = '<span style="color:' + net.color + '">' + net.name + '</span>';
+    document.getElementById('auditNetwork').innerHTML = '<span style="color:' + net.color + '">' + esc(net.name) + '</span>';
     document.getElementById('auditEth').textContent = ethLabel;
     document.getElementById('auditLcai').textContent = lcaiLabel;
 
@@ -1546,7 +1572,7 @@ async function connectWalletAudit() {
       const icon  = c.ok === null ? '🔗' : (c.ok ? '✅' : '⚠️');
       const color = c.ok === null ? 'rgba(0,212,255,0.08)' : (c.ok ? 'rgba(0,230,118,0.07)' : 'rgba(255,170,0,0.07)');
       const border= c.ok === null ? 'rgba(0,212,255,0.2)' : (c.ok ? 'rgba(0,230,118,0.25)' : 'rgba(255,170,0,0.3)');
-      return '<div style="background:' + color + ';border:1px solid ' + border + ';border-radius:10px;padding:14px 16px;font-size:18px;display:flex;gap:12px;align-items:flex-start"><span style="font-size:18px;flex-shrink:0">' + icon + '</span><span style="line-height:1.6">' + c.text + '</span></div>';
+      return '<div style="background:' + color + ';border:1px solid ' + border + ';border-radius:10px;padding:14px 16px;font-size:18px;display:flex;gap:12px;align-items:flex-start"><span style="font-size:18px;flex-shrink:0">' + icon + '</span><span style="line-height:1.6">' + esc(c.text) + '</span></div>';
     }).join('');
 
     // Load Lightchain / Filament holdings (KEIKO etc.) from Lightscan via backend
@@ -1570,20 +1596,20 @@ function _fmtTokenBal(n) {
 function _renderTokenCards(tokens, emptyMsg) {
   const list = tokens || [];
   if (!list.length) {
-    return '<div style="color:var(--muted);line-height:1.5">' + (emptyMsg || 'No tokens found.') + '</div>';
+    return '<div style="color:var(--muted);line-height:1.5">' + esc(emptyMsg || 'No tokens found.') + '</div>';
   }
   return '<div style="display:grid;gap:8px">' + list.map(function (tok) {
-    const sym = tok.symbol || '?';
-    const name = tok.knownName || tok.name || sym;
-    const chain = tok.chain ? ('[' + tok.chain + '] ') : '';
-    const bal = tok.balance != null ? _fmtTokenBal(tok.balance) + ' ' : '';
+    const sym = esc(tok.symbol || '?');
+    const name = esc(tok.knownName || tok.name || tok.symbol || '');
+    const chain = tok.chain ? ('[' + esc(tok.chain) + '] ') : '';
+    const bal = tok.balance != null ? esc(_fmtTokenBal(tok.balance)) + ' ' : '';
     const badge = tok.knownSafe
       ? '<span style="color:var(--green);font-size:14px;font-weight:700"> · known safe</span>'
       : (tok.suspicious ? '<span style="color:#ff8888;font-size:14px;font-weight:700"> · review name</span>' : '');
     return '<div style="background:rgba(255,255,255,0.04);border:1px solid var(--border);border-radius:10px;padding:12px 14px">' +
       '<div style="font-weight:700;color:#fff;font-size:18px">' + bal + sym + badge + '</div>' +
       '<div style="font-size:15px;color:var(--muted);margin-top:4px">' + chain + name + '</div>' +
-      '<div style="font-size:13px;color:var(--muted);margin-top:4px;font-family:monospace;word-break:break-all">' + (tok.contract || '') + '</div>' +
+      '<div style="font-size:13px;color:var(--muted);margin-top:4px;font-family:monospace;word-break:break-all">' + esc(tok.contract || '') + '</div>' +
       '</div>';
   }).join('') + '</div>';
 }
@@ -1608,7 +1634,7 @@ async function loadAuditHoldings(address) {
     });
     const d = await r.json();
     if (!d.ok && !d.tokens) {
-      el.innerHTML = '<div style="color:var(--yellow)">Could not load holdings: ' + (d.error || d.message || 'unknown') + '</div>';
+      el.innerHTML = '<div style="color:var(--yellow)">Could not load holdings: ' + esc(d.error || d.message || 'unknown') + '</div>';
       return;
     }
     // If AI job path, still use tokens array when present
@@ -1632,7 +1658,7 @@ async function loadAuditHoldings(address) {
       }
     }
   } catch (e) {
-    el.innerHTML = '<div style="color:var(--red)">Holdings load failed: ' + (e.message || e) + '</div>';
+    el.innerHTML = '<div style="color:var(--red)">Holdings load failed: ' + esc(e.message || e) + '</div>';
   }
 }
 
@@ -1651,7 +1677,7 @@ async function scanAirdrops() {
     const d = await postGuard('/api/scan-airdrops', { address: _auditAddress, lang: currentLang() }, 'airdrop', _auditAddress.toLowerCase());
 
     if (d.limitReached) {
-      out.innerHTML = '<div style="color:var(--yellow);font-size:18px;padding:10px 0">' + t('msg_airdrop_limit', {msg: d.message || d.error || ''}) + '</div>';
+      out.innerHTML = '<div style="color:var(--yellow);font-size:18px;padding:10px 0">' + t('msg_airdrop_limit', {msg: esc(d.message || d.error || '')}) + '</div>';
       if (d.flagged && d.flagged.length) {
         out.innerHTML += _renderFlaggedTokens(d.flagged, false);
       }
@@ -1661,7 +1687,7 @@ async function scanAirdrops() {
     }
 
     if (!d.ok) {
-      out.innerHTML = '<div style="color:var(--red);font-size:18px;padding:10px 0">' + t('msg_audit_error', {err: d.error || t('msg_poll_unknown')}) + '</div>';
+      out.innerHTML = '<div style="color:var(--red);font-size:18px;padding:10px 0">' + t('msg_audit_error', {err: esc(d.error || t('msg_poll_unknown'))}) + '</div>';
       btn.disabled = false;
       btn.textContent = t('audit_airdrop_btn');
       return;
@@ -1674,7 +1700,7 @@ async function scanAirdrops() {
       return;
     }
 
-    out.innerHTML = '<div style="color:var(--muted);font-size:18px;padding:10px 0">' + t('msg_airdrop_ai', {count: d.flaggedCount, job: d.jobId}) + '</div>';
+    out.innerHTML = '<div style="color:var(--muted);font-size:18px;padding:10px 0">' + t('msg_airdrop_ai', {count: d.flaggedCount, job: esc(d.jobId)}) + '</div>';
     for (let i = 0; i < 60; i++) {
       await new Promise(res => setTimeout(res, 3000));
       const jr = await fetch(guardJobUrl(d.jobId));
@@ -1686,7 +1712,7 @@ async function scanAirdrops() {
         return;
       }
       if (jd.status === 'error') {
-        out.innerHTML = '<div style="color:var(--red);font-size:18px;padding:10px 0">' + t('msg_ask_error', {err: jd.error || t('msg_poll_unknown')}) + '</div>';
+        out.innerHTML = '<div style="color:var(--red);font-size:18px;padding:10px 0">' + t('msg_ask_error', {err: esc(jd.error || t('msg_poll_unknown'))}) + '</div>';
         btn.disabled = false;
         btn.textContent = t('audit_airdrop_btn');
         return;
@@ -1696,7 +1722,7 @@ async function scanAirdrops() {
     btn.disabled = false;
     btn.textContent = t('audit_airdrop_btn');
   } catch(e) {
-    out.innerHTML = '<div style="color:var(--red);font-size:18px;padding:10px 0">' + t('msg_audit_error', {err: e.message}) + '</div>';
+    out.innerHTML = '<div style="color:var(--red);font-size:18px;padding:10px 0">' + t('msg_audit_error', {err: esc(e.message)}) + '</div>';
     btn.disabled = false;
     btn.textContent = t('audit_airdrop_btn');
   }
@@ -1707,8 +1733,8 @@ function _renderFlaggedTokens(tokens, withBorder) {
   return '<div style="display:grid;gap:8px;margin-top:10px">' +
     tokens.map(tok =>
       '<div style="background:rgba(255,68,68,0.07);border:1px solid rgba(255,68,68,0.25);border-radius:8px;padding:12px 14px">' +
-      '<div style="font-weight:700;color:#ff8888;font-size:18px">⚠️ [' + (tok.chain || '?') + '] ' + (tok.name || '?') + ' (' + (tok.symbol || '?') + ')</div>' +
-      '<div style="font-size:18px;color:var(--muted);margin-top:4px;font-family:monospace;word-break:break-all">' + tok.contract + '</div>' +
+      '<div style="font-weight:700;color:#ff8888;font-size:18px">⚠️ [' + esc(tok.chain || '?') + '] ' + esc(tok.name || '?') + ' (' + esc(tok.symbol || '?') + ')</div>' +
+      '<div style="font-size:18px;color:var(--muted);margin-top:4px;font-family:monospace;word-break:break-all">' + esc(tok.contract || '') + '</div>' +
       '</div>'
     ).join('') +
   '</div>';
@@ -1733,7 +1759,7 @@ function _renderScanResult(aiText, data) {
   if (!flagged.length) {
     return '<div style="background:rgba(0,230,118,0.07);border:1px solid rgba(0,230,118,0.25);border-radius:10px;padding:16px 18px;font-size:18px;line-height:1.6;margin-top:8px">' +
       '<div style="font-weight:700;color:var(--green);margin-bottom:6px">' + t('msg_scan_clean_title') + '</div>' +
-      '<div style="color:#88bb99">' + (msg || t('msg_scan_clean', {total: total})) + '</div>' +
+      '<div style="color:#88bb99">' + esc(msg || t('msg_scan_clean', {total: total})) + '</div>' +
       _renderAllTokensList(tokens) +
       '</div>';
   }
@@ -1742,7 +1768,7 @@ function _renderScanResult(aiText, data) {
     '<div style="font-weight:700;color:#ff6666;font-size:18px;margin-bottom:8px">' + t('msg_scan_found', {flagged: flagged.length, total: total}) + '</div>';
 
   if (aiText) {
-    html += '<div style="font-size:18px;line-height:1.8;color:var(--text);white-space:pre-wrap;margin-bottom:12px">' + aiText + '</div>';
+    html += '<div style="font-size:18px;line-height:1.8;color:var(--text);white-space:pre-wrap;margin-bottom:12px">' + esc(aiText) + '</div>';
   }
 
   html += _renderFlaggedTokens(flagged, false);
