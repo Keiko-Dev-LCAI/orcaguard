@@ -13,6 +13,18 @@ Protects non-technical crypto users from scams:
 
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import json, os, threading, time, secrets, base64, re, hashlib, ipaddress
+
+_LOG_ADDR = re.compile(r"0x[a-fA-F0-9]{40}(?![a-fA-F0-9])")
+_LOG_MAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_builtin_print = print
+
+def print(*args, **kwargs):
+    """Keep wallet addresses and email addresses out of the server log."""
+    def scrub(value):
+        if not isinstance(value, str):
+            return value
+        return _LOG_MAIL.sub("[redacted]", _LOG_ADDR.sub("0x…", value))
+    _builtin_print(*(scrub(item) for item in args), **kwargs)
 from urllib.parse import urlparse, parse_qs, quote as url_quote
 
 PORT = int(os.environ.get("PORT", 8186))

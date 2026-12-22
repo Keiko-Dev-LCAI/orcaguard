@@ -107,6 +107,18 @@ class SignedCheckTests(unittest.TestCase):
         ok2, _remaining = og._allow_ai(ip, wallet)
         self.assertFalse(ok2)
 
+    def test_log_lines_leave_out_a_wallet_and_email(self):
+        import io
+        from contextlib import redirect_stdout
+        sample = "0x" + ("cd" * 20)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            og.print("note " + sample + " person@example.com")
+        text = buf.getvalue()
+        self.assertNotIn(sample, text)
+        self.assertNotIn("person@example.com", text)
+        self.assertIn("note", text)
+
 
 if __name__ == "__main__":
     unittest.main()
