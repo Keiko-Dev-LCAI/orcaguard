@@ -41,7 +41,138 @@ AIVM_PREPAY = 400_000_000_000_000_000       # 0.4 LCAI prepaid — ~20 jobs, not
 AIVM_GAS_RESERVE = 50_000_000_000_000_000   # 0.05 LCAI left in the wallet
 AIVM_CHAIN_ID = 9200
 AIVM_DRAW_TIMEOUT = 90                       # sortition draw waits on live workers
-AIVM_MODEL = os.environ.get("AIVM_MODEL_PRIMARY", "llama3-8b").strip() or "llama3-8b"
+AIVM_MODEL = os.environ.get("AIVM_MODEL_PRIMARY", "gemma4:26b").strip() or "gemma4:26b"
+AIVM_MODEL_FALLBACK = os.environ.get("AIVM_MODEL_FALLBACK", "mistral-small:24b").strip() or "mistral-small:24b"
+# getModelFee(bytes32). The id is the keccak256 of the model name.
+AIVM_FEE_REG = "0x24D11533C354092ed6E18b964257819cE78Ce77D"
+_FEE_ABI = [
+    {
+        "name": "getModelFee",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [{"name": "modelId", "type": "bytes32"}],
+        "outputs": [{"name": "", "type": "uint256"}],
+    },
+]
+
+# The free-answer counter for this process. The server sets it. Tests leave it unset.
+_LIMITER = None
+
+
+def set_limiter(limiter):
+    global _LIMITER
+    _LIMITER = limiter
+
+
+class AnswerFrames:
+    """Pieces and the whole answer stay apart. The whole wins when it arrived.
+
+    Read from web/lcai-chat-v2/lib/protocol/relay-client.ts: a frame's type is
+    chunk, complete, metadata, or error. kind is text, reasoning, artifact,
+    audio, or stats, and a missing kind means text. transport.ts replaces the
+    streamed pieces with the complete payload. Stats and the other kinds are
+    not the answer. An error frame carries message.
+    """
+
+    def __init__(self):
+        self.pieces = {}
+        self.whole = None
+        self.error = None
+
+    def take(self, frame, text):
+        if not isinstance(frame, dict):
+            return
+        ftype = frame.get("type")
+        if ftype == "error":
+            self.error = frame.get("message") or frame.get("error") or "worker error"
+            return
+        kind = frame.get("kind") or "text"
+        if ftype == "metadata" or kind != "text":
+            return
+        if ftype not in ("chunk", "complete", None, ""):
+            return
+        if ftype == "complete":
+            if text is not None:
+                self.whole = text
+            return
+        if text is None:
+            return
+        seq = frame.get("seq")
+        if not isinstance(seq, int):
+            seq = len(self.pieces)
+        if seq in self.pieces:
+            return
+        self.pieces[seq] = text
+
+    def text(self):
+        if self.whole is not None:
+            return self.whole
+        return "".join(self.pieces[seq] for seq in sorted(self.pieces))
+
+    def result(self):
+        """The answer, or the error when no answer text arrived."""
+        got = self.text()
+        if got:
+            return got
+        if self.error:
+            raise RuntimeError(self.error)
+        return ""
+
+
+def model_fee_lcai(name, w3=None):
+    """LCAI charged for one job of this model. A view call, not a payment."""
+    from web3 import Web3
+    if w3 is None:
+        w3 = Web3(Web3.HTTPProvider(AIVM_RPC))
+    model_id = Web3.keccak(text=name)
+    contract = w3.eth.contract(
+        address=Web3.to_checksum_address(AIVM_FEE_REG),
+        abi=_FEE_ABI,
+    )
+    wei = contract.functions.getModelFee(model_id).call()
+    return int(wei) / 1e18
+
+
+def choose_model(models, primary_name, fallback_name, draw):
+    """Draw the second model only when the first opened no job.
+
+    draw(model) returns (body, req_id). A RuntimeError whose text starts with
+    "no worker is running" means no job was opened. Any other error stops.
+    A name that is not listed opened no job either.
+    """
+    def listed(name):
+        want = (name or "").strip()
+        if not want:
+            return None
+        return next((item for item in models if item.get("name") == want), None)
+
+    primary = listed(primary_name)
+    fallback = listed(fallback_name)
+    order = []
+    if primary is not None:
+        order.append(primary)
+    elif fallback is not None:
+        order.append(fallback)
+        fallback = None
+    if fallback is not None and fallback not in order:
+        order.append(fallback)
+    if not order:
+        if (primary_name or "").strip():
+            raise RuntimeError(
+                "%s is not listed by the AIVM gateway" % (primary_name or "").strip())
+        raise RuntimeError("No models available from AIVM gateway")
+
+    last_err = None
+    for index, cand in enumerate(order):
+        try:
+            body, req_id = draw(cand)
+            return cand, body, req_id
+        except RuntimeError as exc:
+            last_err = exc
+            if index + 1 < len(order) and str(exc).startswith("no worker is running"):
+                continue
+            raise
+    raise last_err or RuntimeError("No models available from AIVM gateway")
 
 AIVM_ABI = [
     {
@@ -384,10 +515,31 @@ class AIVMClient:
             f"(balance={prepaid}, delegateAuthorized={authorized})"
         )
 
+    def _draw_worker(self, model):
+        """Draw a live worker. A timeout here means no job was opened."""
+        try:
+            draw = self._api_json(
+                "POST", "/api/sessions/sortition/request",
+                json_body={"modelId": model["id"]},
+                timeout=AIVM_DRAW_TIMEOUT + 15,
+            )
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "timed out" in msg or "timeout" in msg or "no answer" in msg:
+                raise RuntimeError(
+                    "no worker is running %s at the moment" % model.get("name")) from exc
+            raise
+        req_id = draw.get("reqId") or draw.get("requestId")
+        if not req_id:
+            raise RuntimeError(
+                "no worker is running %s at the moment" % model.get("name"))
+        return draw, req_id
+
     def run_inference(self, prompt, timeout_secs=360):
         with _aivm_tx_lock:
             self._local_nonce = None
             self.last_worker = None
+            self.last_fee = None
             return self._run_inference_locked(prompt, timeout_secs)
 
     def _run_inference_locked(self, prompt, timeout_secs=360):
@@ -399,31 +551,33 @@ class AIVMClient:
         r = req.get(f"{AIVM_GATEWAY}/api/models", timeout=15)
         r.raise_for_status()
         models = r.json().get("models", [])
-        model = next((m for m in models if m.get("name") == AIVM_MODEL),
-                     models[0] if models else None)
-        if not model:
-            raise RuntimeError("No models available from AIVM gateway")
-        model_id = model["id"]
-        print(f"  [AIVM] model: {model.get('name')} id={str(model_id)[:12]}…", flush=True)
 
         self._ensure_prepaid()
 
-        # Draw a live worker. Slow on purpose (20–45s typical).
-        try:
-            draw = self._api_json(
-                "POST", "/api/sessions/sortition/request",
-                json_body={"modelId": model_id},
-                timeout=AIVM_DRAW_TIMEOUT + 15,
-            )
-        except Exception as e:
-            msg = str(e).lower()
-            if "timed out" in msg or "timeout" in msg or "no answer" in msg:
-                raise RuntimeError(
-                    f"no worker is running {model.get('name')} at the moment") from e
-            raise
-        req_id = draw.get("reqId") or draw.get("requestId")
-        if not req_id:
-            raise RuntimeError("sortition draw returned no request id")
+        def _drawing(cand):
+            fee = None
+            if _LIMITER is not None:
+                try:
+                    fee = model_fee_lcai(cand.get("name") or "", self._w3)
+                except Exception:
+                    from free_limit import MSG_STORE
+                    raise RuntimeError(MSG_STORE)
+                why = _LIMITER.take_fee(fee)
+                if why:
+                    raise RuntimeError(why)
+            try:
+                body, got = self._draw_worker(cand)
+            except Exception:
+                if fee is not None and _LIMITER is not None:
+                    _LIMITER.refund_fee(fee)
+                raise
+            self.last_fee = fee
+            return body, got
+
+        model, draw, req_id = choose_model(
+            models, AIVM_MODEL, AIVM_MODEL_FALLBACK, _drawing)
+        model_id = model["id"]
+        print(f"  [AIVM] model: {model.get('name')} id={str(model_id)[:12]}…", flush=True)
         self.last_worker = (draw.get("worker") or "").lower() or None
         print(f"  [AIVM] worker: {self.last_worker} reqId={str(req_id)[:12]}…", flush=True)
 
@@ -466,39 +620,26 @@ class AIVMClient:
         if not relay_token:
             raise RuntimeError("Relay token not ready within 60s")
 
-        chunks = []
+        frames = AnswerFrames()
         complete = threading.Event()
         ws_ready = threading.Event()
         ws_err = [None]
-        seen_seq = set()
 
         def _on_message(ws_obj, message):
             try:
                 frame = json.loads(message)
             except Exception:
                 return
+            text = None
             payload = frame.get("payload")
             if payload:
-                seq = frame.get("seq") if isinstance(frame.get("seq"), int) else payload
-                if seq in seen_seq:
-                    return
                 try:
                     blob = base64.b64decode(payload)
-                    pt = _aes_decrypt(session_key, blob)
-                    text = pt.decode("utf-8", errors="replace")
-                    stripped = text.strip()
-                    # Worker telemetry frames decrypt but are not model text.
-                    if stripped.startswith("{") and "promptTokens" in stripped:
-                        return
-                    chunks.append(text)
-                    seen_seq.add(seq)
+                    text = _aes_decrypt(session_key, blob).decode("utf-8", errors="replace")
                 except Exception:
-                    pass
-            ftype = frame.get("type")
-            if ftype == "complete":
-                complete.set()
-            elif ftype == "error":
-                ws_err[0] = frame.get("error") or "worker error"
+                    text = None
+            frames.take(frame, text)
+            if frame.get("type") in ("complete", "error"):
                 complete.set()
 
         def _on_open(ws_obj):
@@ -518,7 +659,7 @@ class AIVMClient:
         ws_thread = threading.Thread(target=ws.run_forever, daemon=True)
         ws_thread.start()
         ws_ready.wait(timeout=15)
-        if ws_err[0] and not chunks:
+        if ws_err[0] and not frames.text():
             raise RuntimeError(f"WebSocket failed: {ws_err[0]}")
         print("  [AIVM] relay connected", flush=True)
 
@@ -553,7 +694,11 @@ class AIVMClient:
         except Exception:
             pass
 
-        result = "".join(chunks)
+        try:
+            result = frames.result()
+        except RuntimeError as exc:
+            result = ""
+            ws_err[0] = exc
         if result:
             print(f"  [AIVM] inference done (relay data), {len(result)} chars", flush=True)
             return result

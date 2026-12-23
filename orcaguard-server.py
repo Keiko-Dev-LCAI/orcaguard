@@ -298,60 +298,12 @@ AIVM_ABI = [
 ]
 
 
-def _decode_pubkey(s):
-    """Accept hex (with/without 0x) or base64; return 65-byte uncompressed P-256 point."""
-    if isinstance(s, (bytes, bytearray)):
-        return bytes(s)
-    s = s.strip()
-    if s.startswith('0x') or s.startswith('0X'):
-        b = bytes.fromhex(s[2:])
-    elif len(s) == 130 and all(c in '0123456789abcdefABCDEF' for c in s):
-        b = bytes.fromhex(s)
-    else:
-        b = base64.b64decode(s)
-    if len(b) != 65:
-        raise ValueError(f"pubkey decode: expected 65 bytes, got {len(b)}")
-    return b
 
 
-def _ecdh_wrap(session_key: bytes, peer_pub_bytes: bytes) -> bytes:
-    """ECDH-wrap session_key for peer P-256 pubkey."""
-    from cryptography.hazmat.primitives.asymmetric.ec import (
-        generate_private_key, ECDH, EllipticCurvePublicNumbers, SECP256R1
-    )
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    from cryptography.hazmat.backends import default_backend
-
-    x = int.from_bytes(peer_pub_bytes[1:33], 'big')
-    y = int.from_bytes(peer_pub_bytes[33:65], 'big')
-    peer_pub = EllipticCurvePublicNumbers(x, y, SECP256R1()).public_key(default_backend())
-
-    ephem_priv = generate_private_key(SECP256R1(), default_backend())
-    shared = ephem_priv.exchange(ECDH(), peer_pub)
-
-    pub_nums = ephem_priv.public_key().public_numbers()
-    ephem_pub_bytes = (b'\x04' +
-                       pub_nums.x.to_bytes(32, 'big') +
-                       pub_nums.y.to_bytes(32, 'big'))
-
-    nonce  = secrets.token_bytes(12)
-    ct_tag = AESGCM(shared).encrypt(nonce, session_key, None)
-    return ephem_pub_bytes + nonce + ct_tag
 
 
-def _aes_encrypt(key: bytes, plaintext: bytes) -> bytes:
-    """AES-256-GCM encrypt. Returns nonce(12) || ct || tag(16)."""
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    nonce = secrets.token_bytes(12)
-    return nonce + AESGCM(key).encrypt(nonce, plaintext, None)
 
 
-def _aes_decrypt(key: bytes, blob: bytes) -> bytes:
-    """AES-256-GCM decrypt nonce(12) || ct || tag(16)."""
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    if len(blob) < 28:
-        raise ValueError("ciphertext too short")
-    return AESGCM(key).decrypt(blob[:12], blob[12:], None)
 
 
 class AIVMClient:
@@ -373,267 +325,9 @@ class AIVMClient:
         self._jwt_exp = 0
         print(f"  [AIVM] wallet: {self._account.address}")
 
-    def _get_jwt(self) -> str:
-        from eth_account.messages import encode_defunct
-        if self._jwt and time.time() < self._jwt_exp - 30:
-            return self._jwt
-        r = self._req.get(
-            f"{AIVM_GATEWAY}/api/auth/challenge",
-            params={"address": self._account.address}, timeout=15,
-        )
-        r.raise_for_status()
-        message = r.json()["message"]
-        sig = self._account.sign_message(encode_defunct(text=message))
-        r2 = self._req.post(
-            f"{AIVM_GATEWAY}/api/auth/verify",
-            json={"message": message, "signature": "0x" + sig.signature.hex()},
-            timeout=15,
-        )
-        r2.raise_for_status()
-        v = r2.json()
-        self._jwt = v["token"]
-        exp_str = v["expiresAt"][:19].replace("T", " ")
-        self._jwt_exp = time.mktime(time.strptime(exp_str, "%Y-%m-%d %H:%M:%S"))
-        return self._jwt
-
-    def _auth_headers(self):
-        return {
-            "Authorization": f"Bearer {self._get_jwt()}",
-            "Accept":        "application/json",
-            "Content-Type":  "application/json",
-        }
-
     def run_inference(self, prompt: str, timeout_secs: int = 360) -> str:
         import aivm_client as _aivm_sortition
         return _aivm_sortition.infer(prompt, timeout=timeout_secs)
-        import websocket as _ws
-        from web3 import Web3
-
-        req = self._req
-        print(f"  [AIVM] starting inference ({len(prompt)} chars)")
-
-        # 1-2. Auth + pick model
-        r = req.get(f"{AIVM_GATEWAY}/api/models", timeout=15)
-        r.raise_for_status()
-        models = r.json().get("models", [])
-        model  = next((m for m in models if m["name"] == "llama3-8b"), models[0] if models else None)
-        if not model:
-            raise RuntimeError("No models available from AIVM gateway")
-        model_id = model["id"]
-        print(f"  [AIVM] model: {model['name']} id={model_id[:10]}...")
-
-        # 3. Select worker
-        r = req.post(
-            f"{AIVM_GATEWAY}/api/sessions/select",
-            json={"modelId": model_id},
-            headers=self._auth_headers(), timeout=15,
-        )
-        r.raise_for_status()
-        sel = r.json()
-        print(f"  [AIVM] worker: {sel['worker']}")
-
-        # 4-5. Session key + ECDH wrap
-        session_key  = secrets.token_bytes(32)
-        enc_worker   = _ecdh_wrap(session_key, _decode_pubkey(sel["workerEncryptionKey"]))
-        enc_disputer = _ecdh_wrap(session_key, _decode_pubkey(sel["disputerEncryptionKey"]))
-
-        # 6. Prepare (get dispatcher signature)
-        r = req.post(
-            f"{AIVM_GATEWAY}/api/sessions/prepare",
-            json={
-                "modelId":        model_id,
-                "encWorkerKey":   base64.b64encode(enc_worker).decode(),
-                "encDisputerKey": base64.b64encode(enc_disputer).decode(),
-            },
-            headers=self._auth_headers(), timeout=15,
-        )
-        r.raise_for_status()
-        prep = r.json()
-
-        # 7. createSession on-chain
-        def _h(s): return s[2:] if isinstance(s, str) and s[:2].lower() == '0x' else s
-        params_hash = bytes.fromhex(_h(model_id).zfill(64))
-        sig_bytes   = bytes.fromhex(_h(prep["signature"]))
-        gas_price = self._w3.eth.gas_price
-        nonce_val = self._w3.eth.get_transaction_count(self._account.address)
-
-        tx = self._registry.functions.createSession(
-            params_hash,
-            Web3.to_checksum_address(prep["worker"]),
-            enc_worker,
-            enc_disputer,
-            sig_bytes,
-            prep["expiry"],
-        ).build_transaction({
-            "from":     self._account.address,
-            "nonce":    nonce_val,
-            "gas":      1_000_000,
-            "gasPrice": gas_price,
-            "value":    0,
-            "chainId":  AIVM_CHAIN_ID,
-        })
-        signed  = self._account.sign_transaction(tx)
-        tx_hash = self._w3.eth.send_raw_transaction(signed.raw_transaction)
-        print(f"  [AIVM] createSession tx: {tx_hash.hex()}")
-        receipt1 = self._w3.eth.wait_for_transaction_receipt(tx_hash, timeout=90)
-        if receipt1.status != 1:
-            raise RuntimeError("createSession reverted on-chain")
-
-        session_id = None
-        for log in receipt1.logs:
-            try:
-                evt = self._registry.events.SessionCreated().process_log(log)
-                session_id = evt["args"]["sessionId"]
-                break
-            except Exception:
-                pass
-        if session_id is None:
-            raise RuntimeError("SessionCreated event not found in receipt")
-        print(f"  [AIVM] sessionId: {session_id}")
-
-        # 8. Get relay token
-        relay_token = None
-        deadline = time.time() + 120
-        while time.time() < deadline:
-            r = req.get(
-                f"{AIVM_GATEWAY}/api/sessions/{session_id}/token",
-                headers=self._auth_headers(), timeout=10,
-            )
-            if r.status_code == 200:
-                d = r.json()
-                if d.get("token"):
-                    relay_token = d["token"]
-                    break
-            time.sleep(1)
-        if not relay_token:
-            raise RuntimeError("Relay token not ready within 120s")
-
-        chunks   = []
-        ws_ready = threading.Event()
-        ws_err   = [None]
-
-        def _on_message(ws_obj, message):
-            try:
-                frame = json.loads(message)
-                payload = frame.get("payload")
-                if not payload:
-                    return
-                blob = base64.b64decode(payload)
-                try:
-                    pt = _aes_decrypt(session_key, blob)
-                    chunks.append(pt.decode("utf-8", errors="replace"))
-                except Exception:
-                    pass
-            except Exception:
-                pass
-
-        def _on_open(ws_obj):
-            ws_ready.set()
-
-        def _on_error(ws_obj, err):
-            ws_err[0] = err
-            ws_ready.set()
-
-        ws = _ws.WebSocketApp(
-            f"{AIVM_RELAY}?token={url_quote(relay_token)}",
-            on_message=_on_message,
-            on_open=_on_open,
-            on_error=_on_error,
-        )
-        ws_thread = threading.Thread(target=ws.run_forever, daemon=True)
-        ws_thread.start()
-        ws_ready.wait(timeout=15)
-        if ws_err[0]:
-            raise RuntimeError(f"WebSocket failed: {ws_err[0]}")
-        print("  [AIVM] relay connected")
-
-        # 9. Encrypt prompt + upload blob
-        # Build full prompt with system context
-        full_prompt = f"[SYSTEM]\n{SYSTEM_PROMPT}\n\n[USER]\n{prompt}"
-        cipher = _aes_encrypt(session_key, full_prompt.encode("utf-8"))
-        r = req.post(
-            f"{AIVM_GATEWAY}/api/blobs",
-            json={"data": base64.b64encode(cipher).decode()},
-            headers=self._auth_headers(), timeout=15,
-        )
-        r.raise_for_status()
-        blob_hashes = r.json().get("blobHashes", [])
-        if not blob_hashes:
-            raise RuntimeError("No blob hash returned from gateway")
-        prompt_hash = bytes.fromhex(_h(blob_hashes[0]).zfill(64))
-
-        # 10. submitJob (pay 0.02 LCAI)
-        nonce_val2 = self._w3.eth.get_transaction_count(self._account.address)
-        tx2 = self._registry.functions.submitJob(
-            session_id,
-            prompt_hash,
-        ).build_transaction({
-            "from":     self._account.address,
-            "nonce":    nonce_val2,
-            "gas":      500_000,
-            "gasPrice": gas_price,
-            "value":    AIVM_JOB_FEE,
-            "chainId":  AIVM_CHAIN_ID,
-        })
-        signed2  = self._account.sign_transaction(tx2)
-        tx_hash2 = self._w3.eth.send_raw_transaction(signed2.raw_transaction)
-        print(f"  [AIVM] submitJob tx: {tx_hash2.hex()}")
-        receipt2 = self._w3.eth.wait_for_transaction_receipt(tx_hash2, timeout=90)
-        if receipt2.status != 1:
-            raise RuntimeError("submitJob reverted — check LCAI balance")
-
-        job_id = None
-        for log in receipt2.logs:
-            try:
-                evt = self._registry.events.JobSubmitted().process_log(log)
-                job_id = evt["args"]["jobId"]
-                break
-            except Exception:
-                pass
-        if job_id is None:
-            raise RuntimeError("JobSubmitted event not found in receipt")
-        print(f"  [AIVM] jobId: {job_id}")
-
-        # 11. Poll for JobCompleted
-        job_completed_topic = "0x" + Web3.keccak(
-            text="JobCompleted(uint256,address,bytes32,bytes32)"
-        ).hex()
-        job_id_topic = "0x" + hex(job_id)[2:].zfill(64)
-
-        done     = False
-        deadline = time.time() + timeout_secs
-        while time.time() < deadline and not done:
-            time.sleep(5)
-            if chunks:
-                print(f"  [AIVM] relay data arrived ({len(chunks)} chunks), returning early")
-                done = True
-                break
-            try:
-                head = self._w3.eth.block_number
-                logs = self._w3.eth.get_logs({
-                    "address":   Web3.to_checksum_address(AIVM_JOB_REG),
-                    "fromBlock": receipt2.blockNumber,
-                    "toBlock":   head,
-                    "topics":    [job_completed_topic, job_id_topic],
-                })
-                if logs:
-                    done = True
-                    print(f"  [AIVM] JobCompleted on-chain!")
-            except Exception as e:
-                print(f"  [AIVM] log poll error (retrying): {e}")
-
-        time.sleep(4)  # grace period for final relay frames
-        ws.close()
-
-        result = "".join(chunks)
-        if result:
-            print(f"  [AIVM] inference done, {len(result)} chars")
-            return result
-
-        if not done:
-            raise RuntimeError(f"Timeout after {timeout_secs}s waiting for JobCompleted")
-
-        return result or "Sorry, the AI completed the job but returned no response. Please try again."
 
 
 _aivm_client = None
@@ -658,6 +352,9 @@ def run_inference(prompt: str) -> str:
     try:
         reply = client.run_inference(prompt)
     except Exception as e:
+        from free_limit import MSG_APP, MSG_FAILS, MSG_STORE, MSG_VISITOR
+        if str(e) in (MSG_APP, MSG_FAILS, MSG_STORE, MSG_VISITOR):
+            raise
         print(f"  [AIVM] failed: {e}")
         raise RuntimeError("AI check failed") from e
     if not (reply or "").strip():
@@ -999,6 +696,9 @@ _free = _make_free_limit()
 def _free_limit():
     return _free
 
+import aivm_client as _aivm_meter
+_aivm_meter.set_limiter(_free)
+
 def _reserve_answer(handler):
     """One free answer for this visitor. No wallet and no payment."""
     return _free_limit().reserve(_get_client_ip(handler))
@@ -1011,6 +711,15 @@ def _settle_ai(limit_token, sent, ok):
 def _gate_spend(handler):
     """Reserve one answer. Sends the friendly limit itself."""
     from free_limit import MSG_STORE
+    blocked = _free_limit().fee_block(0)
+    if blocked:
+        status = 503 if blocked == MSG_STORE else 429
+        handler._send_json({
+            "ok": False,
+            "limitReached": status == 429,
+            "error": blocked,
+        }, status)
+        return None, None
     token, message = _reserve_answer(handler)
     if token is None:
         status = 503 if message == MSG_STORE else 429
@@ -1104,15 +813,20 @@ def _start_ai(work):
                     _once(False, False)
                 else:
                     _once(True, True)
-        except Exception:
-            sent = bool(mark and mark.get("sent"))
+        except Exception as exc:
+            from free_limit import MSG_APP, MSG_FAILS, MSG_STORE, MSG_VISITOR
+            text = str(exc)
+            plain = text in (MSG_APP, MSG_FAILS, MSG_STORE, MSG_VISITOR)
+            if plain and isinstance(mark, dict):
+                mark["sent"] = False
+            sent = False if plain else bool(mark and mark.get("sent"))
             _once(sent, False)
             job_id = mark.get("job_id") if isinstance(mark, dict) else None
             if job_id:
                 _remember_job(job_id, {
                     "status": "error",
                     "ts": time.time(),
-                    "error": "AI check failed.",
+                    "error": text if plain else "AI check failed.",
                 })
         finally:
             _release_ai()
@@ -1161,6 +875,22 @@ def _remember_job(job_id, fields):
                 del _jobs[key]
 
 
+def railway_page_target(host, path, query):
+    """Page visitors on the Railway host go to the public site. The API stays."""
+    name = (host or "").split(":")[0].strip().lower()
+    if name != "orcaguard-production.up.railway.app":
+        return None
+    path = path or "/"
+    if path == "/api" or path.startswith("/api/"):
+        return None
+    if not path.startswith("/"):
+        path = "/" + path
+    target = "https://orcaguard.win" + path
+    if query:
+        target += "?" + query
+    return target
+
+
 class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
@@ -1207,6 +937,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         path   = parsed.path.rstrip("/")
+        target = railway_page_target(self.headers.get("Host"), parsed.path, parsed.query)
+        if target:
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
 
         if path == "" or path == "/":
             html_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")

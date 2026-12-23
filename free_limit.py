@@ -14,6 +14,18 @@ VISITOR_LIMIT = 12
 APP_LIMIT = 300
 FAIL_LIMIT = 5
 
+
+def lcai_limit_setting():
+    """One daily LCAI ceiling for this app's free answers."""
+    raw = (os.environ.get("DAILY_LCAI_LIMIT") or "12").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        return 12.0
+    if value < 0:
+        return 12.0
+    return value
+
 MSG_VISITOR = "You've used today's free answers. Please come back tomorrow."
 MSG_APP = "Today's free answers are all used up. Please come back tomorrow."
 MSG_FAILS = "Too many answers failed today. Please come back tomorrow."
@@ -22,11 +34,14 @@ MSG_STORE = "The checker cannot take a question right now. Try again in a few mi
 
 class FreeLimit:
     def __init__(self, data_dir, visitor_limit=VISITOR_LIMIT, app_limit=APP_LIMIT,
-                 fail_limit=FAIL_LIMIT, clock=None):
+                 fail_limit=FAIL_LIMIT, clock=None, lcai_limit=None):
         self.data_dir = data_dir
         self.visitor_limit = int(visitor_limit)
         self.app_limit = int(app_limit)
         self.fail_limit = int(fail_limit)
+        if lcai_limit is None:
+            lcai_limit = lcai_limit_setting()
+        self.lcai_limit = float(lcai_limit)
         self.clock = clock or (lambda: datetime.now(NY))
         self._lock = threading.Lock()
         os.makedirs(data_dir, exist_ok=True)
@@ -69,7 +84,7 @@ class FreeLimit:
         return hmac.new(key, str(visitor).encode("utf-8"), hashlib.sha256).hexdigest()
 
     def _blank(self, day):
-        return {"day": day, "app": 0, "visitors": {}}
+        return {"day": day, "app": 0, "lcai": 0.0, "visitors": {}}
 
     def _read(self):
         path = self._store_path()
@@ -81,11 +96,13 @@ class FreeLimit:
             raise ValueError("damaged")
         try:
             app = int(raw.get("app") or 0)
+            lcai = float(raw.get("lcai") or 0)
         except (TypeError, ValueError):
             raise ValueError("damaged")
         if raw.get("day") != self._day():
             return self._blank(self._day())
         raw["app"] = app
+        raw["lcai"] = lcai
         return raw
 
     def _write(self, rec):
@@ -163,3 +180,50 @@ class FreeLimit:
         with self._lock:
             rec = self._read()
             return {"day": rec["day"], "app": rec["app"], "people": len(rec["visitors"])}
+
+    def _lcai_over(self, rec, fee):
+        spent = float(rec.get("lcai") or 0)
+        if int(rec.get("app") or 0) >= self.app_limit:
+            return True
+        if spent >= self.lcai_limit:
+            return True
+        return spent + float(fee) > self.lcai_limit + 1e-9
+
+    def fee_block(self, fee):
+        """Plain words when the next fee does not fit. Does not record it."""
+        with self._lock:
+            try:
+                rec = self._read()
+            except (OSError, ValueError, TypeError):
+                return MSG_STORE
+            if self._lcai_over(rec, fee):
+                return MSG_APP
+            return ""
+
+    def take_fee(self, fee):
+        """Record the fee of a job that is about to open, or return the plain words."""
+        with self._lock:
+            try:
+                rec = self._read()
+                if self._lcai_over(rec, fee):
+                    return MSG_APP
+                rec["lcai"] = float(rec.get("lcai") or 0) + float(fee)
+                self._write(rec)
+            except (OSError, ValueError, TypeError):
+                return MSG_STORE
+            return ""
+
+    def refund_fee(self, fee):
+        """Give a fee back when no job was opened."""
+        with self._lock:
+            try:
+                rec = self._read()
+                rec["lcai"] = max(0.0, float(rec.get("lcai") or 0) - float(fee))
+                self._write(rec)
+            except (OSError, ValueError, TypeError):
+                return
+
+    def lcai_spent(self):
+        with self._lock:
+            rec = self._read()
+            return float(rec.get("lcai") or 0)
