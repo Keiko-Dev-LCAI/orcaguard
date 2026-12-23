@@ -809,8 +809,8 @@
         </div>
 
         <details class="info-card" style="margin-top:18px">
-          <summary style="cursor:pointer;font-size:20px;font-weight:700;color:var(--text);list-style:none">📖 Plain-English glossary <span style="color:var(--muted);font-size:15px;font-weight:400">(tap to open)</span></summary>
-          <div style="display:grid;gap:10px;margin-top:14px;font-size:17px;line-height:1.6;color:var(--text)">
+          <summary id="tipsGlossarySummary" style="cursor:pointer;font-size:20px;font-weight:700;color:var(--text);list-style:none">📖 Plain-English glossary <span style="color:var(--muted);font-size:15px;font-weight:400">(tap to open)</span></summary>
+          <div id="tipsGlossaryBody" style="display:grid;gap:10px;margin-top:14px;font-size:17px;line-height:1.6;color:var(--text)">
             <div><strong style="color:#fff">Gas</strong> — the network fee you pay to make a transaction. On Lightchain you pay it in native LCAI; on Ethereum in ETH.</div>
             <div><strong style="color:#fff">Slippage</strong> — how much the price is allowed to move between the moment you confirm a swap and when it lands. Too high and a bot can sandwich you.</div>
             <div><strong style="color:#fff">Approval / allowance</strong> — permission you give a contract to spend a token. Set it to the amount you need, not unlimited, and revoke old ones.</div>
@@ -823,8 +823,8 @@
         </details>
 
         <details class="info-card" style="margin-top:14px">
-          <summary style="cursor:pointer;font-size:20px;font-weight:700;color:var(--text);list-style:none">🧭 Safe steps for the riskiest actions <span style="color:var(--muted);font-size:15px;font-weight:400">(tap to open)</span></summary>
-          <div style="display:grid;gap:12px;margin-top:14px;font-size:17px;line-height:1.6;color:var(--text)">
+          <summary id="tipsStepsSummary" style="cursor:pointer;font-size:20px;font-weight:700;color:var(--text);list-style:none">🧭 Safe steps for the riskiest actions <span style="color:var(--muted);font-size:15px;font-weight:400">(tap to open)</span></summary>
+          <div id="tipsStepsBody" style="display:grid;gap:12px;margin-top:14px;font-size:17px;line-height:1.6;color:var(--text)">
             <div><strong style="color:#fff">Connecting a wallet:</strong> 1) Reach the site from your own bookmark. 2) Check the full domain in the address bar. 3) Run it through the Website Checker here. 4) Only then connect.</div>
             <div><strong style="color:#fff">Signing an approval:</strong> 1) Read what the prompt is approving. 2) Reject anything that says unlimited or setApprovalForAll unless you fully trust it. 3) Cap the amount. 4) Revoke later at revoke.cash.</div>
             <div><strong style="color:#fff">Bridging LCAI:</strong> 1) Open only bridge.lightchain.ai from a bookmark. 2) Have ETH? Use Buy &amp; Bridge and read the quote; split a large amount. 3) Already hold the official ERC-20? Use the Bridge tab. 4) Confirm native LCAI arrived on Lightchain before you send the rest.</div>
@@ -917,7 +917,7 @@ I'll give you a straight answer in plain English. 🛡️</div>
   </div>
 </div>
 
-<script src="i18n-ui.js?v=20261222-2"></script>
+<script src="i18n-ui.js?v=20261222-4"></script>
 <script>
 const BACKEND_URL = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
   ? 'http://localhost:8186'
