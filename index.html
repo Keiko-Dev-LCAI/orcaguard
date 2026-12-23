@@ -1529,6 +1529,7 @@ function showGuardNote(el, info, retry) {
 
 function pollFailText(err) {
   if (err && err === t('msg_poll_timeout')) return t('ai_slow');
+  if (err && String(err).indexOf('busy, try again') === 0) return String(err);
   return t('ai_unfinished');
 }
 
@@ -1759,55 +1760,55 @@ var VERDICT_LABELS = {
 };
 
 function plainVerdictLine(line) {
-  var text = String(line == null ? '' : line).replace(/\u00a0/g, ' ').trim();
+  var text = String(line == null ? '' : line).replace(/\u00a0/g, ' ');
+  text = text.replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F\u200D]/gu, '');
   var previous = '';
   while (text !== previous) {
-    previous = text;
-    text = text.replace(/^(?:#{1,6}\s*|>\s*|[-*+•]\s+|\d+\.\s+)/, '').trim();
+    previous = text.trim();
+    text = previous.replace(/^(?:#{1,6}\s*|>\s*|[-*+•]\s+|\d+\.\s+)/, '');
   }
-  return text.replace(/[*_`~]/g, '').replace(/[ \t]+/g, ' ').trim();
+  text = text.replace(/[*_`~]/g, '').replace(/[ \t]+/g, ' ').trim();
+  text = text.replace(/\uFF1A/g, ':').replace(/\u2236/g, ':');
+  text = text.replace(/^VERDICT\s*[-–—]\s*/i, 'VERDICT: ');
+  return text.trim();
 }
 
-function labelsOnLine(rest, labels) {
-  var work = ' ' + String(rest == null ? '' : rest).toUpperCase().replace(/[^A-Z ]/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
-  var ordered = labels.slice().sort(function (a, b) { return b.length - a.length; });
-  var found = [];
-  for (var i = 0; i < ordered.length; i++) {
-    var token = ' ' + ordered[i] + ' ';
-    if (work.indexOf(token) === -1) continue;
-    found.push(ordered[i]);
-    while (work.indexOf(token) !== -1) work = work.replace(token, ' ');
+function exactLabel(rest, labels) {
+  var bare = String(rest == null ? '' : rest).replace(/[*_`~]/g, '').replace(/\s+/g, ' ').trim().toUpperCase();
+  for (var i = 0; i < labels.length; i++) {
+    if (bare === labels[i]) return labels[i];
   }
-  return found;
+  return '';
 }
 
 function readVerdict(text, kind) {
   var labels = Object.prototype.hasOwnProperty.call(VERDICT_LABELS, kind) ? VERDICT_LABELS[kind] : null;
   if (!labels) return { label: '', clear: false };
   var lines = String(text == null ? '' : text).replace(/\r\n/g, '\n').split('\n');
+  var seen = '';
+  var saw = false;
   for (var i = 0; i < lines.length; i++) {
     var match = /^VERDICT:\s*(.*)$/i.exec(plainVerdictLine(lines[i]));
     if (!match) continue;
     var rest = match[1].trim();
-    var found = [];
+    var label = '';
     if (rest === '') {
       var nextAt = i + 1;
       while (nextAt < lines.length && plainVerdictLine(lines[nextAt]) === '') nextAt += 1;
-      if (nextAt < lines.length) {
-        var next = plainVerdictLine(lines[nextAt]);
-        if (!/^VERDICT:/i.test(next)) {
-          var onNext = labelsOnLine(next, labels);
-          var bare = next.toUpperCase().replace(/[^A-Z ]/g, ' ').replace(/\s+/g, ' ').trim();
-          if (onNext.length === 1 && bare === onNext[0]) found = onNext;
-        }
-      }
+      if (nextAt >= lines.length) return { label: '', clear: false };
+      var next = plainVerdictLine(lines[nextAt]);
+      if (/^VERDICT:/i.test(next)) return { label: '', clear: false };
+      label = exactLabel(next, labels);
     } else {
-      found = labelsOnLine(rest, labels);
+      label = exactLabel(rest, labels);
     }
-    if (found.length === 1) return { label: found[0], clear: true };
-    return { label: '', clear: false };
+    if (!label) return { label: '', clear: false };
+    if (saw && seen !== label) return { label: '', clear: false };
+    seen = label;
+    saw = true;
   }
-  return { label: '', clear: false };
+  if (!saw) return { label: '', clear: false };
+  return { label: seen, clear: true };
 }
 
 function verdictMark(text, kind) {

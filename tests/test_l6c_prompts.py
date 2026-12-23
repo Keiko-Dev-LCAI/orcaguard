@@ -18,6 +18,7 @@ if ROOT not in sys.path:
 folder = tempfile.mkdtemp(prefix="og-l6c-")
 os.environ["DATA_DIR"] = folder
 os.environ.pop("LIGHTCHAIN_PRIVATE_KEY", None)
+os.environ["ETHERSCAN_API_KEY"] = "test-key"
 for _name in list(os.environ):
     if _name.startswith("RAILWAY_"):
         os.environ.pop(_name, None)
@@ -201,3 +202,4 @@ try:
 finally:
     shutil.rmtree(folder, ignore_errors=True)
     os.environ.pop("DATA_DIR", None)
+    os.environ.pop("ETHERSCAN_API_KEY", None)

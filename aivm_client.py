@@ -5,8 +5,8 @@ the gateway opens the session from the service's prepaid JobRegistry balance.
 Replaces the retired classic /api/sessions/select path (which now 401s network-wide).
 
 Each inference reports which worker served it (self.last_worker) so the jury can
-draw 5 DISTINCT jurors (dedupe by worker, redraw duplicates). Calls are serialized
-by a module-level tx lock, so jurors run one after another — never 5 at once.
+draw 5 DISTINCT jurors (dedupe by worker, redraw duplicates). Up to AIVM_PARALLEL
+answers run at once. A job is opened while no other job of this server is opening.
 
 Private key stays in env (LIGHTCHAIN_PRIVATE_KEY) — never log it.
 """
@@ -367,6 +367,19 @@ def _parse_jwt_exp(expires_at):
 
 # Serialize on-chain AIVM txs so concurrent jobs don't collide on nonce
 _aivm_tx_lock = threading.Lock()
+# How many answers may be in progress at once. The rest wait their turn.
+AIVM_PARALLEL = max(1, int(os.environ.get("AIVM_PARALLEL", "4")))
+_aivm_turns = threading.BoundedSemaphore(AIVM_PARALLEL)
+# The gateway sends one wallet's transactions one at a time, so jobs are opened one
+# at a time. Only the long part, waiting for the answer, runs side by side.
+_aivm_opening = threading.Lock()
+AIVM_OPEN_TRIES = 3
+AIVM_BUSY_WAITS = (2, 3, 5, 8, 12, 15)
+_BUSY_AI = "busy, try again"
+
+
+class NotOpened(RuntimeError):
+    """The job never reached a worker, so nothing was charged and it is safe to start over."""
 
 
 class AIVMClient:
@@ -391,8 +404,55 @@ class AIVMClient:
         self._jwt = None
         self._jwt_exp = 0
         self._local_nonce = None
-        self.last_worker = None  # worker address that served the last inference
+        self._promised = 0
+        self._seen = threading.local()
         print(f"  [AIVM] wallet: {self._account.address}")
+
+    def _thread_state(self):
+        """l6-check builds the client without __init__, so these appear on first use."""
+        seen = getattr(self, "_seen", None)
+        if not isinstance(seen, threading.local):
+            seen = threading.local()
+            self._seen = seen
+        if not hasattr(self, "_promised"):
+            self._promised = 0
+        return seen
+
+    @property
+    def last_worker(self):
+        """Address of the worker that served this thread's last inference."""
+        return getattr(self._thread_state(), "worker", None)
+
+    @last_worker.setter
+    def last_worker(self, value):
+        self._thread_state().worker = value
+
+    def _wait_or_busy(self, seconds):
+        """A pause still counts against the page wait. Past that, the job is not sent."""
+        seen = self._thread_state()
+        deadline = getattr(seen, "deadline", None)
+        if deadline is None:
+            time.sleep(seconds)
+            return
+        left = deadline - time.time()
+        if left <= 0:
+            raise RuntimeError(_BUSY_AI)
+        time.sleep(min(seconds, left))
+        if time.time() >= deadline:
+            raise RuntimeError(_BUSY_AI)
+
+    def _last_nonce(self):
+        """Pending and latest transaction counts. A fake wallet with no counter is skipped."""
+        eth = getattr(self._w3, "eth", None)
+        counter = getattr(eth, "get_transaction_count", None)
+        if not callable(counter):
+            return None, None
+        try:
+            pending = counter(self._account.address, "pending")
+            latest = counter(self._account.address, "latest")
+            return int(pending), int(latest)
+        except Exception:
+            return None, None
 
     def _next_nonce(self):
         pending = self._w3.eth.get_transaction_count(self._account.address, "pending")
@@ -487,9 +547,15 @@ class AIVMClient:
 
     def _api_json(self, method, path, *, json_body=None, timeout=20, ok=None):
         url = f"{AIVM_GATEWAY}{path}"
-        r = self._req.request(
-            method, url, json=json_body, headers=self._auth_headers(), timeout=timeout,
-        )
+        for pause in AIVM_BUSY_WAITS + (None,):
+            r = self._req.request(
+                method, url, json=json_body, headers=self._auth_headers(), timeout=timeout,
+            )
+            # submitter_busy is a refusal: the gateway did nothing with this request.
+            if pause is None or r.status_code != 503 or "submitter_busy" not in (r.text or ""):
+                break
+            print(f"  [AIVM] gateway busy, trying again in {pause}s", flush=True)
+            self._wait_or_busy(pause)
         allowed = range(200, 300) if ok is None else ok
         if r.status_code not in allowed:
             raise RuntimeError(
@@ -534,6 +600,23 @@ class AIVMClient:
                 f"need ≥{(fee_wei + AIVM_GAS_RESERVE) / 1e18:.3f})"
             )
         amount = min(min(want, affordable), AIVM_PREPAY)
+        # Another program may have topped up, or a top-up may already be in flight.
+        bal = self._api_json("GET", "/api/balance", timeout=15)
+        prepaid = int(bal.get("balance") or 0)
+        authorized = bal.get("delegateAuthorized") is True
+        if authorized and prepaid >= fee_wei:
+            return
+        pending, latest = self._last_nonce()
+        if pending is not None and latest is not None and pending > latest:
+            self._wait_or_busy(2)
+            bal = self._api_json("GET", "/api/balance", timeout=15)
+            prepaid = int(bal.get("balance") or 0)
+            authorized = bal.get("delegateAuthorized") is True
+            if authorized and prepaid >= fee_wei:
+                return
+            pending, latest = self._last_nonce()
+            if pending is not None and latest is not None and pending > latest:
+                raise RuntimeError(_BUSY_AI)
         print(
             f"  [AIVM] topping up prepaid {amount / 1e18:.4f} LCAI "
             f"(wallet native {native / 1e18:.4f} LCAI; leaving ≥{AIVM_GAS_RESERVE / 1e18:.3f})"
@@ -552,7 +635,7 @@ class AIVMClient:
             )
 
         for _ in range(8):
-            time.sleep(2)
+            self._wait_or_busy(2)
             bal = self._api_json("GET", "/api/balance", timeout=15)
             prepaid = int(bal.get("balance") or 0)
             authorized = bal.get("delegateAuthorized") is True
@@ -581,14 +664,93 @@ class AIVMClient:
                 "no worker is running %s at the moment" % model.get("name"))
         return draw, req_id
 
-    def run_inference(self, prompt, timeout_secs=360):
+    def run_inference(self, prompt, timeout_secs=360, model_name=None, fallback_name=None, meter=True):
+        seen = self._thread_state()
+        deadline = time.time() + float(timeout_secs)
+        seen.deadline = deadline
+        remaining = deadline - time.time()
+        if remaining <= 0 or not _aivm_turns.acquire(timeout=max(0, remaining)):
+            raise RuntimeError(_BUSY_AI)
+        try:
+            seen.worker = None
+            seen.promised = 0
+            seen.metered = None
+            for left in reversed(range(AIVM_OPEN_TRIES)):
+                if time.time() >= seen.deadline:
+                    raise RuntimeError(_BUSY_AI)
+                try:
+                    return self._run_inference(
+                        prompt, timeout_secs, model_name, fallback_name, meter)
+                except NotOpened as exc:
+                    if getattr(seen, "metered", None) is not None and _LIMITER is not None:
+                        _LIMITER.refund_fee(seen.metered)
+                    seen.metered = None
+                    text = str(exc)
+                    if text.startswith(_BUSY_AI) or time.time() >= seen.deadline:
+                        raise RuntimeError(_BUSY_AI) from exc
+                    if "submitter_busy" in text and not left:
+                        raise RuntimeError(_BUSY_AI) from exc
+                    if not left:
+                        raise
+                    print(f"  [AIVM] job not opened, starting over: {exc}", flush=True)
+                    self._wait_or_busy(1)
+                finally:
+                    seen.metered = None
+                    self._settle()
+        finally:
+            _aivm_turns.release()
+
+    def _promise(self, fee_wei):
+        """Hold money for one job that is drawn and not charged yet."""
         with _aivm_tx_lock:
             self._local_nonce = None
-            self.last_worker = None
-            self.last_fee = None
-            return self._run_inference_locked(prompt, timeout_secs)
+            seen = self._thread_state()
+            fee_wei = int(fee_wei)
+            self._ensure_prepaid(self._promised + fee_wei)
+            self._promised += fee_wei
+            seen.promised = getattr(seen, "promised", 0) + fee_wei
 
-    def _run_inference_locked(self, prompt, timeout_secs=360):
+    def _settle(self):
+        """The network has charged for this job, or it never started."""
+        with _aivm_tx_lock:
+            seen = self._thread_state()
+            held = getattr(seen, "promised", 0) or 0
+            self._promised = getattr(self, "_promised", 0) - held
+            if self._promised < 0:
+                self._promised = 0
+            seen.promised = 0
+
+    def _run_inference(self, prompt, timeout_secs=360, model_name=None, fallback_name=None, meter=True):
+        """Open the job while nobody else is opening one, then wait on the same deadline."""
+        with _aivm_opening:
+            ws, frames, complete, ws_err = self._open_job(
+                prompt, model_name, fallback_name, meter)
+        deadline = getattr(self._thread_state(), "deadline", None)
+        if deadline is None:
+            deadline = time.time() + timeout_secs
+        while time.time() < deadline and not complete.is_set():
+            time.sleep(min(1, max(0, deadline - time.time())))
+        left = deadline - time.time()
+        if left > 0:
+            time.sleep(min(2, left))
+        try:
+            ws.close()
+        except Exception:
+            pass
+        try:
+            result = frames.result()
+        except RuntimeError as exc:
+            result = ""
+            ws_err[0] = exc
+        if result:
+            print(f"  [AIVM] inference done (relay data), {len(result)} chars", flush=True)
+            return result
+        if ws_err[0]:
+            raise RuntimeError(f"AIVM worker error: {ws_err[0]}")
+        raise RuntimeError(f"Timeout after {timeout_secs}s waiting for sortition answer")
+
+    def _open_job(self, prompt, model_name, fallback_name, meter):
+        """Draw a worker and hand it the prompt. NotOpened means nothing was submitted."""
         import websocket as _ws
 
         req = self._req
@@ -604,155 +766,160 @@ class AIVMClient:
             except Exception:
                 from free_limit import MSG_STORE
                 raise RuntimeError(MSG_STORE)
-            self._ensure_prepaid(int(round(float(fee) * 1e18)))
+            self._settle()
+            self._promise(int(round(float(fee) * 1e18)))
             recorded = None
-            if _LIMITER is not None:
+            seen = self._thread_state()
+            if meter and _LIMITER is not None:
                 why = _LIMITER.take_fee(fee)
                 if why:
                     raise RuntimeError(why)
                 recorded = fee
+                seen.metered = fee
             try:
                 body, got = self._draw_worker(cand)
             except Exception:
                 if recorded is not None and _LIMITER is not None:
                     _LIMITER.refund_fee(recorded)
+                    seen.metered = None
                 raise
-            self.last_fee = recorded
             return body, got
 
+        primary_name = (model_name or AIVM_MODEL).strip() or AIVM_MODEL
+        if model_name is None and fallback_name is None:
+            fallback_name = AIVM_MODEL_FALLBACK
         model, draw, req_id = choose_model(
-            models, AIVM_MODEL, AIVM_MODEL_FALLBACK, _drawing)
+            models, primary_name, fallback_name, _drawing)
         model_id = model["id"]
         print(f"  [AIVM] model: {model.get('name')} id={str(model_id)[:12]}…", flush=True)
-        self.last_worker = (draw.get("worker") or "").lower() or None
+        self._thread_state().worker = (draw.get("worker") or "").lower() or None
         print(f"  [AIVM] worker: {self.last_worker} reqId={str(req_id)[:12]}…", flush=True)
 
-        session_key = secrets.token_bytes(32)
-        enc_worker = _ecdh_wrap(session_key, _decode_pubkey(draw["workerEncryptionKey"]))
-        enc_disputer = _ecdh_wrap(session_key, _decode_pubkey(draw["disputerEncryptionKey"]))
+        ws = None
+        try:
+            session_key = secrets.token_bytes(32)
+            enc_worker = _ecdh_wrap(session_key, _decode_pubkey(draw["workerEncryptionKey"]))
+            enc_disputer = _ecdh_wrap(session_key, _decode_pubkey(draw["disputerEncryptionKey"]))
 
-        opened = self._api_json(
-            "POST", f"/api/sessions/sortition/{req_id}/keys",
-            json_body={
-                "encWorkerKey": _hex0x(enc_worker),
-                "encDisputerKey": _hex0x(enc_disputer),
-            },
-            timeout=30,
-        )
-        session_id = opened.get("sessionId")
-        if session_id is None or session_id == "":
-            raise RuntimeError("sortition keys call created no session")
-        print(f"  [AIVM] sessionId: {session_id} "
-              f"tx={str(opened.get('txHash') or '')[:14]}", flush=True)
-
-        relay_token = None
-        for _ in range(30):
-            r = req.get(
-                f"{AIVM_GATEWAY}/api/sessions/{session_id}/token",
-                headers=self._auth_headers(), timeout=10,
+            opened = self._api_json(
+                "POST", f"/api/sessions/sortition/{req_id}/keys",
+                json_body={
+                    "encWorkerKey": _hex0x(enc_worker),
+                    "encDisputerKey": _hex0x(enc_disputer),
+                },
+                timeout=30,
             )
-            if r.status_code in (200, 202):
-                try:
-                    token = (r.json() or {}).get("token")
-                except Exception:
-                    token = None
-                if token:
-                    relay_token = token
-                    break
-            elif r.status_code >= 400:
-                print(f"  [AIVM] relay token HTTP {r.status_code}: "
-                      f"{self._api_error(r, 'token')}")
-            time.sleep(2)
-        if not relay_token:
-            raise RuntimeError("Relay token not ready within 60s")
+            session_id = opened.get("sessionId")
+            if session_id is None or session_id == "":
+                raise RuntimeError("sortition keys call created no session")
+            print(f"  [AIVM] sessionId: {session_id} "
+                  f"tx={str(opened.get('txHash') or '')[:14]}", flush=True)
 
-        frames = AnswerFrames()
-        complete = threading.Event()
-        ws_ready = threading.Event()
-        ws_err = [None]
+            relay_token = None
+            for _ in range(30):
+                r = req.get(
+                    f"{AIVM_GATEWAY}/api/sessions/{session_id}/token",
+                    headers=self._auth_headers(), timeout=10,
+                )
+                if r.status_code in (200, 202):
+                    try:
+                        token = (r.json() or {}).get("token")
+                    except Exception:
+                        token = None
+                    if token:
+                        relay_token = token
+                        break
+                elif r.status_code >= 400:
+                    print(f"  [AIVM] relay token HTTP {r.status_code}: "
+                          f"{self._api_error(r, 'token')}")
+                self._wait_or_busy(2)
+            if not relay_token:
+                raise RuntimeError("Relay token not ready within 60s")
 
-        def _on_message(ws_obj, message):
-            try:
-                frame = json.loads(message)
-            except Exception:
-                return
-            text = None
-            payload = frame.get("payload")
-            if payload:
+            frames = AnswerFrames()
+            complete = threading.Event()
+            ws_ready = threading.Event()
+            ws_err = [None]
+
+            def _on_message(ws_obj, message):
                 try:
-                    blob = base64.b64decode(payload)
-                    text = _aes_decrypt(session_key, blob).decode("utf-8", errors="replace")
+                    frame = json.loads(message)
                 except Exception:
-                    text = None
-            frames.take(frame, text)
-            if frame.get("type") == "error" and _rate_limit_wait(frame):
-                return
-            if frame.get("type") in ("complete", "error"):
+                    return
+                text = None
+                payload = frame.get("payload")
+                if payload:
+                    try:
+                        blob = base64.b64decode(payload)
+                        text = _aes_decrypt(session_key, blob).decode("utf-8", errors="replace")
+                    except Exception:
+                        text = None
+                frames.take(frame, text)
+                if frame.get("type") == "error" and _rate_limit_wait(frame):
+                    return
+                if frame.get("type") in ("complete", "error"):
+                    complete.set()
+
+            def _on_open(ws_obj):
+                ws_ready.set()
+
+            def _on_error(ws_obj, err):
+                ws_err[0] = err
+                ws_ready.set()
                 complete.set()
 
-        def _on_open(ws_obj):
-            ws_ready.set()
+            ws = _ws.WebSocketApp(
+                f"{AIVM_RELAY}?token={url_quote(relay_token)}",
+                on_message=_on_message,
+                on_open=_on_open,
+                on_error=_on_error,
+            )
+            ws_thread = threading.Thread(target=ws.run_forever, daemon=True)
+            ws_thread.start()
+            ws_ready.wait(timeout=15)
+            if ws_err[0] and not frames.text():
+                raise RuntimeError(f"WebSocket failed: {ws_err[0]}")
+            print("  [AIVM] relay connected", flush=True)
 
-        def _on_error(ws_obj, err):
-            ws_err[0] = err
-            ws_ready.set()
-            complete.set()
+            cipher = _aes_encrypt(session_key, prompt.encode("utf-8"))
+            blob_body = self._api_json(
+                "POST", "/api/blobs",
+                json_body={
+                    "data": base64.b64encode(cipher).decode(),
+                    "sessionId": str(session_id),
+                },
+                timeout=30,
+            )
+            blob_hashes = blob_body.get("blobHashes") or []
+            if not blob_hashes:
+                raise RuntimeError("No blob hash returned from gateway")
+            blob_hash = blob_hashes[0]
+        except Exception as exc:
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+            raise NotOpened(str(exc)) from exc
 
-        ws = _ws.WebSocketApp(
-            f"{AIVM_RELAY}?token={url_quote(relay_token)}",
-            on_message=_on_message,
-            on_open=_on_open,
-            on_error=_on_error,
-        )
-        ws_thread = threading.Thread(target=ws.run_forever, daemon=True)
-        ws_thread.start()
-        ws_ready.wait(timeout=15)
-        if ws_err[0] and not frames.text():
-            raise RuntimeError(f"WebSocket failed: {ws_err[0]}")
-        print("  [AIVM] relay connected", flush=True)
-
-        cipher = _aes_encrypt(session_key, prompt.encode("utf-8"))
-        blob_body = self._api_json(
-            "POST", "/api/blobs",
-            json_body={
-                "data": base64.b64encode(cipher).decode(),
-                "sessionId": str(session_id),
-            },
-            timeout=30,
-        )
-        blob_hashes = blob_body.get("blobHashes") or []
-        if not blob_hashes:
-            raise RuntimeError("No blob hash returned from gateway")
-        blob_hash = blob_hashes[0]
-
-        submitted = self._api_json(
-            "POST", f"/api/sessions/{session_id}/messages",
-            json_body={"blobHash": blob_hash},
-            timeout=30,
-        )
+        try:
+            submitted = self._api_json(
+                "POST", f"/api/sessions/{session_id}/messages",
+                json_body={"blobHash": blob_hash},
+                timeout=30,
+            )
+        except Exception as exc:
+            try:
+                ws.close()
+            except Exception:
+                pass
+            if "submitter_busy" in str(exc) or str(exc).startswith(_BUSY_AI):
+                raise NotOpened(str(exc)) from exc
+            raise
         job_id = submitted.get("jobId")
         print(f"  [AIVM] jobId: {job_id}", flush=True)
-
-        deadline = time.time() + timeout_secs
-        while time.time() < deadline and not complete.is_set():
-            time.sleep(1)
-        time.sleep(2)
-        try:
-            ws.close()
-        except Exception:
-            pass
-
-        try:
-            result = frames.result()
-        except RuntimeError as exc:
-            result = ""
-            ws_err[0] = exc
-        if result:
-            print(f"  [AIVM] inference done (relay data), {len(result)} chars", flush=True)
-            return result
-        if ws_err[0]:
-            raise RuntimeError(f"AIVM worker error: {ws_err[0]}")
-        raise RuntimeError(f"Timeout after {timeout_secs}s waiting for sortition answer")
+        self._settle()
+        return ws, frames, complete, ws_err
 
 
 _client = None
@@ -775,16 +942,17 @@ def _ensure_client():
     return _client
 
 
-def infer(prompt, timeout=360):
-    return _ensure_client().run_inference(prompt, timeout_secs=timeout)
+def infer(prompt, timeout=360, model_name=None, fallback_name=None, meter=True):
+    return _ensure_client().run_inference(
+        prompt, timeout_secs=timeout, model_name=model_name,
+        fallback_name=fallback_name, meter=meter)
 
 
 def infer_juror(prompt, timeout=360):
     """One inference that also reports which worker served it.
 
     Returns (text, worker_address). The worker address lets the jury draw 5
-    DISTINCT jurors (dedupe by worker, redraw duplicates). Calls are serialized
-    by the module-level AIVM tx lock, so jurors run one after another.
+    DISTINCT jurors (dedupe by worker, redraw duplicates).
     """
     client = _ensure_client()
     text = client.run_inference(prompt, timeout_secs=timeout)
