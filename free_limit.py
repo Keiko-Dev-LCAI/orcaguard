@@ -182,9 +182,8 @@ class FreeLimit:
             return {"day": rec["day"], "app": rec["app"], "people": len(rec["visitors"])}
 
     def _lcai_over(self, rec, fee):
+        """The answer count is reserve's job. 300 means 300, so a fee is not refused for it."""
         spent = float(rec.get("lcai") or 0)
-        if int(rec.get("app") or 0) >= self.app_limit:
-            return True
         if spent >= self.lcai_limit:
             return True
         return spent + float(fee) > self.lcai_limit + 1e-9

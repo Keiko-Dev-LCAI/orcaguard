@@ -173,19 +173,19 @@ def frames():
     _expect("pieces only", [
         {"type": "chunk", "seq": 0, "payload": "A"},
         {"type": "chunk", "seq": 1, "payload": "B"},
-    ], "AB")
+    ], "worker error", raises=True)
     _expect("whole only", [
         {"type": "complete", "seq": 0, "payload": "ONLY"},
     ], "ONLY")
     _expect("piece twice", [
         {"type": "chunk", "seq": 0, "payload": "Once"},
         {"type": "chunk", "seq": 0, "payload": "TWICE"},
-    ], "Once")
+    ], "worker error", raises=True)
     _expect("out of order", [
         {"type": "chunk", "seq": 2, "payload": "C"},
         {"type": "chunk", "seq": 0, "payload": "A"},
         {"type": "chunk", "seq": 1, "payload": "B"},
-    ], "ABC")
+    ], "worker error", raises=True)
     _expect("missing piece but whole", [
         {"type": "chunk", "seq": 0, "payload": "A"},
         {"type": "chunk", "seq": 2, "payload": "C"},
@@ -196,12 +196,12 @@ def frames():
         {"type": "chunk", "kind": "stats", "seq": 1, "payload": "{\"promptTokens\": 4}"},
         {"type": "metadata", "seq": 2, "payload": "sources"},
         {"type": "chunk", "kind": "reasoning", "seq": 3, "payload": "hidden"},
-    ], "Answer")
+    ], "worker error", raises=True)
     _expect("error after pieces", [
         {"type": "chunk", "seq": 0, "payload": "Hello "},
         {"type": "chunk", "seq": 1, "payload": "there"},
         {"type": "error", "message": "worker stopped", "code": "WORKER"},
-    ], "Hello there")
+    ], "worker stopped", raises=True)
     _expect("sentence twice", [
         {"type": "chunk", "seq": 0, "payload": "The bell rings at noon. "},
         {"type": "complete", "seq": 1, "payload": twice},
@@ -209,6 +209,24 @@ def frames():
     _expect("error alone", [
         {"type": "error", "error": "worker stopped"},
     ], "worker stopped", raises=True)
+    _expect("empty complete uses pieces", [
+        {"type": "chunk", "seq": 1, "totalChunks": 2, "payload": "A"},
+        {"type": "chunk", "seq": 2, "totalChunks": 2, "payload": "B"},
+        {"type": "complete", "seq": 3, "totalChunks": 2, "payload": ""},
+    ], "AB")
+    _expect("empty complete missing piece", [
+        {"type": "chunk", "seq": 1, "totalChunks": 2, "payload": "A"},
+        {"type": "complete", "seq": 3, "totalChunks": 2, "payload": ""},
+    ], "worker error", raises=True)
+    _expect("rate limit waits", [
+        {"type": "chunk", "seq": 1, "totalChunks": 1, "payload": "kept"},
+        {"type": "error", "code": "RATE_LIMITED", "droppedSeq": 3, "message": "rate limited"},
+        {"type": "complete", "seq": 2, "totalChunks": 1, "payload": "WHOLE AFTER LIMIT"},
+    ], "WHOLE AFTER LIMIT")
+    _expect("envelope", [
+        {"type": "complete", "seq": 1, "payload": json.dumps(
+            {"v": 2, "answer": "INSIDE", "searchContext": []})},
+    ], "INSIDE")
 
 
 class _Gateway(BaseHTTPRequestHandler):

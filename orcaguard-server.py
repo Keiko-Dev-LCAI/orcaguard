@@ -355,6 +355,8 @@ def run_inference(prompt: str) -> str:
         from free_limit import MSG_APP, MSG_FAILS, MSG_STORE, MSG_VISITOR
         if str(e) in (MSG_APP, MSG_FAILS, MSG_STORE, MSG_VISITOR):
             raise
+        if str(e).startswith("no worker is running"):
+            raise
         print(f"  [AIVM] failed: {e}")
         raise RuntimeError("AI check failed") from e
     if not (reply or "").strip():
@@ -817,9 +819,10 @@ def _start_ai(work):
             from free_limit import MSG_APP, MSG_FAILS, MSG_STORE, MSG_VISITOR
             text = str(exc)
             plain = text in (MSG_APP, MSG_FAILS, MSG_STORE, MSG_VISITOR)
-            if plain and isinstance(mark, dict):
+            no_job = text.startswith("no worker is running")
+            if (plain or no_job) and isinstance(mark, dict):
                 mark["sent"] = False
-            sent = False if plain else bool(mark and mark.get("sent"))
+            sent = False if (plain or no_job) else bool(mark and mark.get("sent"))
             _once(sent, False)
             job_id = mark.get("job_id") if isinstance(mark, dict) else None
             if job_id:
@@ -834,8 +837,10 @@ def _start_ai(work):
     threading.Thread(target=_wrapped, daemon=True).start()
 
 def _finish_ai(token, work):
+    """Hand the slot off. A free-answer token already on the work is the one that settles."""
     token["handed"] = True
-    work.limit_token = token
+    if getattr(work, "limit_token", None) is None:
+        work.limit_token = token
     if getattr(work, "ai_mark", None) is None:
         work.ai_mark = {"sent": False, "refused": False, "job_id": None}
     _start_ai(work)
@@ -1066,6 +1071,7 @@ class Handler(BaseHTTPRequestHandler):
                 _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer})
 
             _arm_ai(_run, job_id)
+            _run.limit_token = _limit_token
             _finish_ai(token, _run)
             self._send_json({"ok": True, "jobId": job_id, "remaining": remaining})
         finally:
@@ -1347,6 +1353,7 @@ class Handler(BaseHTTPRequestHandler):
                 _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "contract"})
 
             _arm_ai(_run, job_id)
+            _run.limit_token = _limit_token
             _finish_ai(token, _run)
         finally:
             if token is not None and not token.get("handed"):
@@ -1425,6 +1432,7 @@ class Handler(BaseHTTPRequestHandler):
                 _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "url"})
 
             _arm_ai(_run, job_id)
+            _run.limit_token = _limit_token
             _finish_ai(token, _run)
             self._send_json({"ok": True, "quick": False, "jobId": job_id, "remaining": remaining})
         finally:
@@ -1862,6 +1870,7 @@ class Handler(BaseHTTPRequestHandler):
                 _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "bot"})
 
             _arm_ai(_run, job_id)
+            _run.limit_token = _limit_token
             _finish_ai(token, _run)
         finally:
             if token is not None and not token.get("handed"):
@@ -2167,6 +2176,7 @@ class Handler(BaseHTTPRequestHandler):
                 })
 
             _arm_ai(_run, job_id)
+            _run.limit_token = _limit_token
             _finish_ai(token, _run)
             self._send_json({
                 "ok": True,

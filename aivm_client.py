@@ -64,26 +64,61 @@ def set_limiter(limiter):
     _LIMITER = limiter
 
 
-class AnswerFrames:
-    """Pieces and the whole answer stay apart. The whole wins when it arrived.
+def _unwrap_answer(text):
+    """A complete frame may wrap the answer. Chunks stay plain text.
 
-    Read from web/lcai-chat-v2/lib/protocol/relay-client.ts: a frame's type is
-    chunk, complete, metadata, or error. kind is text, reasoning, artifact,
-    audio, or stats, and a missing kind means text. transport.ts replaces the
-    streamed pieces with the complete payload. Stats and the other kinds are
-    not the answer. An error frame carries message.
+    web/lcai-chat-v2/lib/protocol/verify-response.ts unwrapResponseEnvelope:
+    `{v: 2, answer, searchContext}` shows `answer`. Anything else stays.
+    """
+    if not isinstance(text, str) or not text.startswith("{"):
+        return text
+    try:
+        env = json.loads(text)
+    except Exception:
+        return text
+    if (
+        isinstance(env, dict)
+        and env.get("v") == 2
+        and isinstance(env.get("answer"), str)
+        and isinstance(env.get("searchContext"), list)
+    ):
+        return env["answer"]
+    return text
+
+
+def _rate_limit_wait(frame):
+    """transport.ts ignores RATE_LIMITED when droppedSeq is above 0 and waits."""
+    try:
+        dropped = int(frame.get("droppedSeq") or 0)
+    except (TypeError, ValueError):
+        dropped = 0
+    return frame.get("code") == "RATE_LIMITED" and dropped > 0
+
+
+class AnswerFrames:
+    """An answer is shown only when the complete frame came.
+
+    Read from web/lcai-chat-v2/lib/protocol/relay-client.ts and transport.ts.
+    The complete text wins when it has text. Otherwise the pieces are used
+    when none is missing by seq and totalChunks. A worker error or a lost
+    connection before complete is not an answer. A RATE_LIMITED frame with
+    droppedSeq above 0 is not the end.
     """
 
     def __init__(self):
         self.pieces = {}
         self.whole = None
         self.error = None
+        self.total = None
+        self.saw_complete = False
 
     def take(self, frame, text):
         if not isinstance(frame, dict):
             return
         ftype = frame.get("type")
         if ftype == "error":
+            if _rate_limit_wait(frame):
+                return
             self.error = frame.get("message") or frame.get("error") or "worker error"
             return
         kind = frame.get("kind") or "text"
@@ -91,11 +126,15 @@ class AnswerFrames:
             return
         if ftype not in ("chunk", "complete", None, ""):
             return
+        total = frame.get("totalChunks")
+        if isinstance(total, int) and total > 0:
+            self.total = total
         if ftype == "complete":
-            if text is not None:
-                self.whole = text
+            self.saw_complete = True
+            if text:
+                self.whole = _unwrap_answer(text)
             return
-        if text is None:
+        if not text:
             return
         seq = frame.get("seq")
         if not isinstance(seq, int):
@@ -104,19 +143,29 @@ class AnswerFrames:
             return
         self.pieces[seq] = text
 
+    def _pieces_cover(self):
+        if not self.pieces or not isinstance(self.total, int) or self.total <= 0:
+            return False
+        start = 1 if min(self.pieces) >= 1 else 0
+        return all((start + i) in self.pieces for i in range(self.total))
+
     def text(self):
-        if self.whole is not None:
+        if not self.saw_complete:
+            return ""
+        if self.whole:
             return self.whole
-        return "".join(self.pieces[seq] for seq in sorted(self.pieces))
+        if self._pieces_cover():
+            return "".join(self.pieces[seq] for seq in sorted(self.pieces))
+        return ""
 
     def result(self):
-        """The answer, or the error when no answer text arrived."""
+        """The complete answer, or an error when it never arrived whole."""
         got = self.text()
         if got:
             return got
         if self.error:
             raise RuntimeError(self.error)
-        return ""
+        raise RuntimeError("worker error")
 
 
 def model_fee_lcai(name, w3=None):
@@ -452,11 +501,11 @@ class AIVMClient:
         except Exception:
             return {}
 
-    def _ensure_prepaid(self):
-        """Sortition jobs are paid from JobRegistry prepaid by an authorised
-        delegate. Top up modestly if needed; never drain the service wallet."""
+    def _ensure_prepaid(self, fee_wei):
+        """Top up when prepaid LCAI is below the fee of the model about to be drawn."""
         from web3 import Web3
 
+        fee_wei = int(fee_wei)
         bal = self._api_json("GET", "/api/balance", timeout=15)
         prepaid = int(bal.get("balance") or 0)
         delegate = (bal.get("delegate") or "").strip()
@@ -467,7 +516,7 @@ class AIVMClient:
             f"delegate={delegate[:10] + '…' if delegate else 'none'}",
             flush=True,
         )
-        if authorized and prepaid >= AIVM_JOB_FEE:
+        if authorized and prepaid >= fee_wei:
             return
 
         if not delegate or not delegate.startswith("0x") or len(delegate) != 42:
@@ -475,14 +524,14 @@ class AIVMClient:
 
         native = int(self._w3.eth.get_balance(self._account.address))
         want = AIVM_PREPAY
-        if prepaid > 0 and prepaid < AIVM_JOB_FEE:
-            want = max(AIVM_PREPAY - prepaid, AIVM_JOB_FEE)
+        if prepaid > 0 and prepaid < fee_wei:
+            want = max(AIVM_PREPAY - prepaid, fee_wei)
         affordable = native - AIVM_GAS_RESERVE
-        if affordable < AIVM_JOB_FEE:
+        if affordable < fee_wei:
             raise RuntimeError(
                 f"AIVM wallet too low to prepay without draining "
                 f"(native={native / 1e18:.4f} LCAI, "
-                f"need ≥{(AIVM_JOB_FEE + AIVM_GAS_RESERVE) / 1e18:.3f})"
+                f"need ≥{(fee_wei + AIVM_GAS_RESERVE) / 1e18:.3f})"
             )
         amount = min(min(want, affordable), AIVM_PREPAY)
         print(
@@ -507,7 +556,7 @@ class AIVMClient:
             bal = self._api_json("GET", "/api/balance", timeout=15)
             prepaid = int(bal.get("balance") or 0)
             authorized = bal.get("delegateAuthorized") is True
-            if authorized and prepaid >= AIVM_JOB_FEE:
+            if authorized and prepaid >= fee_wei:
                 print(f"  [AIVM] prepaid ready {prepaid / 1e18:.4f} LCAI")
                 return
         raise RuntimeError(
@@ -524,11 +573,8 @@ class AIVMClient:
                 timeout=AIVM_DRAW_TIMEOUT + 15,
             )
         except Exception as exc:
-            msg = str(exc).lower()
-            if "timed out" in msg or "timeout" in msg or "no answer" in msg:
-                raise RuntimeError(
-                    "no worker is running %s at the moment" % model.get("name")) from exc
-            raise
+            raise RuntimeError(
+                "no worker is running %s at the moment" % model.get("name")) from exc
         req_id = draw.get("reqId") or draw.get("requestId")
         if not req_id:
             raise RuntimeError(
@@ -552,26 +598,26 @@ class AIVMClient:
         r.raise_for_status()
         models = r.json().get("models", [])
 
-        self._ensure_prepaid()
-
         def _drawing(cand):
-            fee = None
+            try:
+                fee = model_fee_lcai(cand.get("name") or "", self._w3)
+            except Exception:
+                from free_limit import MSG_STORE
+                raise RuntimeError(MSG_STORE)
+            self._ensure_prepaid(int(round(float(fee) * 1e18)))
+            recorded = None
             if _LIMITER is not None:
-                try:
-                    fee = model_fee_lcai(cand.get("name") or "", self._w3)
-                except Exception:
-                    from free_limit import MSG_STORE
-                    raise RuntimeError(MSG_STORE)
                 why = _LIMITER.take_fee(fee)
                 if why:
                     raise RuntimeError(why)
+                recorded = fee
             try:
                 body, got = self._draw_worker(cand)
             except Exception:
-                if fee is not None and _LIMITER is not None:
-                    _LIMITER.refund_fee(fee)
+                if recorded is not None and _LIMITER is not None:
+                    _LIMITER.refund_fee(recorded)
                 raise
-            self.last_fee = fee
+            self.last_fee = recorded
             return body, got
 
         model, draw, req_id = choose_model(
@@ -639,6 +685,8 @@ class AIVMClient:
                 except Exception:
                     text = None
             frames.take(frame, text)
+            if frame.get("type") == "error" and _rate_limit_wait(frame):
+                return
             if frame.get("type") in ("complete", "error"):
                 complete.set()
 
