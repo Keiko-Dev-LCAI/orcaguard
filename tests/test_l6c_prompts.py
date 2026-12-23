@@ -122,6 +122,21 @@ def _outside_and_marked(prompt):
     return outside, "\n".join(marked)
 
 
+def _one_list(prompt, kind):
+    labels = og._verdict_labels()[kind]
+    phrase = "exactly one of these labels: " + ", ".join(labels)
+    if prompt.count(phrase) != 1:
+        raise SystemExit("%s label list" % kind)
+    if prompt.count("VERDICT:") != 1:
+        raise SystemExit("%s verdict lines" % kind)
+    if "1. VERDICT:" in prompt or "VERDICT: SAFE /" in prompt or "VERDICT: SCAM" in prompt or "VERDICT: [label]" in prompt:
+        raise SystemExit("%s old template" % kind)
+    if kind == "airdrop" and "FINDING:" not in prompt:
+        raise SystemExit("airdrop token name")
+    if kind == "bot" and "SAFE, CAUTION, DANGER" in prompt:
+        raise SystemExit("bot used the other list")
+
+
 def _expect(prompt, needle, label, allow_repeat=False):
     outside, marked = _outside_and_marked(prompt)
     if "WHERE LCAI IS NOT LISTED" not in outside:
@@ -139,11 +154,15 @@ def _expect(prompt, needle, label, allow_repeat=False):
 try:
     before = len(captured)
     Fake({"question": ATTACK, "lang": "es"})._handle_ask()
-    _expect(_wait(before), ATTACK, "ask")
+    ask_prompt = _wait(before)
+    _expect(ask_prompt, ATTACK, "ask")
+    _one_list(ask_prompt, "ask")
 
     before = len(captured)
     Fake({"address": ADDR, "lang": "es"})._handle_check_contract()
-    _expect(_wait(before), ADDR, "contract", allow_repeat=True)
+    contract_prompt = _wait(before)
+    _expect(contract_prompt, ADDR, "contract", allow_repeat=True)
+    _one_list(contract_prompt, "contract")
 
     before = len(captured)
     Fake({
@@ -152,14 +171,18 @@ try:
     })._handle_check_url()
     url_prompt = _wait(before)
     _expect(url_prompt, ATTACK.replace(" ", "%20"), "url")
+    _one_list(url_prompt, "url")
 
     before = len(captured)
     Fake({"address": ADDR, "lang": "es"})._handle_check_bot()
-    _expect(_wait(before), ADDR, "bot", allow_repeat=True)
+    bot_prompt = _wait(before)
+    _expect(bot_prompt, ADDR, "bot", allow_repeat=True)
+    _one_list(bot_prompt, "bot")
 
     before = len(captured)
     Fake({"address": ADDR, "lang": "not-a-language"})._handle_scan_airdrops()
     air = _wait(before)
+    _one_list(air, "airdrop")
     outside, marked = _outside_and_marked(air)
     if "Answer in English" not in outside:
         raise SystemExit("airdrop language")

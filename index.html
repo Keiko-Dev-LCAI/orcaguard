@@ -1552,7 +1552,7 @@ async function checkContract() {
       const liveLinks = [d.etherscanUrl, d.lightscanUrl].filter(Boolean);
       showResult('contractResult', 'pending', t('msg_analyzing_ai'), liveLinks.length ? liveLinks : null);
       pollJob(d.jobId,
-        answer => showChecked('contractResult', answer, liveLinks, 'check'),
+        answer => showChecked('contractResult', answer, liveLinks, 'contract'),
         err => showGuardNote(box, { title: '', text: pollFailText(err), connect: false })
       );
     } else {
@@ -1598,7 +1598,7 @@ async function checkURL() {
     } else if (d.jobId) {
       showResult('urlResult', 'pending', t('msg_analyzing_ai'), null);
       pollJob(d.jobId,
-        answer => showChecked('urlResult', answer, [], 'check'),
+        answer => showChecked('urlResult', answer, [], 'url'),
         err => showGuardNote(box, { title: '', text: pollFailText(err), connect: false })
       );
     } else {
@@ -1750,19 +1750,61 @@ async function finishAsk(q, loading) {
   }
 }
 
+var VERDICT_LABELS = {
+  ask: ['SAFE', 'CAUTION', 'DANGER'],
+  contract: ['SAFE', 'CAUTION', 'DANGER'],
+  url: ['SAFE', 'CAUTION', 'DANGER'],
+  bot: ['LIKELY BOT', 'LIKELY HUMAN', 'UNCLEAR', 'BOT', 'HUMAN'],
+  airdrop: ['SAFE', 'CAUTION', 'DANGER']
+};
+
+function plainVerdictLine(line) {
+  var text = String(line == null ? '' : line).replace(/\u00a0/g, ' ').trim();
+  var previous = '';
+  while (text !== previous) {
+    previous = text;
+    text = text.replace(/^(?:#{1,6}\s*|>\s*|[-*+•]\s+|\d+\.\s+)/, '').trim();
+  }
+  return text.replace(/[*_`~]/g, '').replace(/[ \t]+/g, ' ').trim();
+}
+
+function labelsOnLine(rest, labels) {
+  var work = ' ' + String(rest == null ? '' : rest).toUpperCase().replace(/[^A-Z ]/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+  var ordered = labels.slice().sort(function (a, b) { return b.length - a.length; });
+  var found = [];
+  for (var i = 0; i < ordered.length; i++) {
+    var token = ' ' + ordered[i] + ' ';
+    if (work.indexOf(token) === -1) continue;
+    found.push(ordered[i]);
+    while (work.indexOf(token) !== -1) work = work.replace(token, ' ');
+  }
+  return found;
+}
+
 function readVerdict(text, kind) {
-  var labels = kind === 'bot'
-    ? ['LIKELY BOT', 'LIKELY HUMAN', 'UNCLEAR', 'BOT', 'HUMAN']
-    : ['SAFE', 'CAUTION', 'DANGER'];
+  var labels = Object.prototype.hasOwnProperty.call(VERDICT_LABELS, kind) ? VERDICT_LABELS[kind] : null;
+  if (!labels) return { label: '', clear: false };
   var lines = String(text == null ? '' : text).replace(/\r\n/g, '\n').split('\n');
   for (var i = 0; i < lines.length; i++) {
-    var match = /^(?:\d+\.\s*)?VERDICT:\s*(.*)$/i.exec(lines[i].trim());
+    var match = /^VERDICT:\s*(.*)$/i.exec(plainVerdictLine(lines[i]));
     if (!match) continue;
-    var rest = match[1].replace(/[^A-Za-z ]/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
-    for (var j = 0; j < labels.length; j++) {
-      var label = labels[j];
-      if (rest === label || rest.indexOf(label + ' ') === 0) return { label: label, clear: true };
+    var rest = match[1].trim();
+    var found = [];
+    if (rest === '') {
+      var nextAt = i + 1;
+      while (nextAt < lines.length && plainVerdictLine(lines[nextAt]) === '') nextAt += 1;
+      if (nextAt < lines.length) {
+        var next = plainVerdictLine(lines[nextAt]);
+        if (!/^VERDICT:/i.test(next)) {
+          var onNext = labelsOnLine(next, labels);
+          var bare = next.toUpperCase().replace(/[^A-Z ]/g, ' ').replace(/\s+/g, ' ').trim();
+          if (onNext.length === 1 && bare === onNext[0]) found = onNext;
+        }
+      }
+    } else {
+      found = labelsOnLine(rest, labels);
     }
+    if (found.length === 1) return { label: found[0], clear: true };
     return { label: '', clear: false };
   }
   return { label: '', clear: false };
@@ -1802,7 +1844,7 @@ function showChecked(boxId, answer, links, kind) {
 }
 
 function guessVerdict(text) {
-  return verdictTone(verdictMark(text, 'check').mark, 'check');
+  return verdictTone(verdictMark(text, 'contract').mark, 'contract');
 }
 
 // ── Wallet Audit ────────────────────────────────────────────────────────
@@ -2195,7 +2237,7 @@ function paintScan(out, aiText, data) {
   var slot = out.querySelector('.ai-answer-slot');
   if (!slot) return;
   if (aiText) {
-    var read = verdictMark(aiText, 'check');
+    var read = verdictMark(aiText, 'airdrop');
     var badge = document.createElement('div');
     badge.className = 'verdict-badge';
     badge.textContent = read.clear ? read.mark : 'CAUTION';
