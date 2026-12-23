@@ -318,6 +318,20 @@ _ETH_RPC_DEFAULTS = (
     "https://cloudflare-eth.com",
 )
 _BLOCKED_WHEN_BLIND = {"SAFE", "HUMAN", "LIKELY HUMAN"}
+HELPER_WALLET = "a person's wallet with a smart-wallet helper turned on"
+
+
+def address_kind(code):
+    """What an address is, from its code. The bot, wallet, and contract checks all use this.
+
+    helper: EIP-7702, a person's own wallet. wallet: no code. contract: real bytecode.
+    """
+    raw = "" if code is None else str(code).strip()
+    if re.fullmatch(r"0xef0100[0-9a-fA-F]{40}", raw, flags=re.I):
+        return "helper"
+    if raw.lower() in ("0x", "0x0", "") or len(raw) <= 4:
+        return "wallet"
+    return "contract"
 
 
 def eth_rpc_urls():
@@ -420,12 +434,28 @@ def chain_etherscan(params, timeout=10):
 
 
 def chain_lightscan(path, timeout=12):
+    import urllib.error as _ue
     import urllib.request as _ur
     url = "https://mainnet.lightscan.app/api/v2/" + str(path or "").lstrip("/")
     try:
         req = _ur.Request(url, headers={"User-Agent": "OrcaGuard/1.0", "Accept": "application/json"})
         with _ur.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
+    except _ue.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", "replace")
+        except Exception:
+            body = ""
+        parsed = None
+        if body:
+            try:
+                parsed = json.loads(body)
+            except Exception:
+                parsed = None
+        if exc.code == 404 and isinstance(parsed, dict) and str(parsed.get("message") or "") == "Not found":
+            return {"ok": True, "value": {"items": []}, "reason": ""}
+        return {"ok": False, "value": None, "reason": _public_reason(exc)}
     except Exception as exc:
         return {"ok": False, "value": None, "reason": _public_reason(exc)}
     if not isinstance(data, dict):
@@ -959,9 +989,20 @@ def _auth_caller(data, action, extra):
         return None, (401, "A wallet signature is required.")
     return wallet, None
 
+def _daily_answers(name, default):
+    """A whole number from the server settings, or the default when it is missing or not one."""
+    raw = (os.environ.get(name) or "").strip()
+    return int(raw) if raw.isascii() and raw.isdigit() else default
+
+
 def _make_free_limit():
     from free_limit import FreeLimit
-    return FreeLimit(_data_dir())
+    return FreeLimit(
+        _data_dir(),
+        visitor_limit=_daily_answers("DAILY_VISITOR_ANSWERS", 12),
+        app_limit=_daily_answers("DAILY_APP_ANSWERS", 300),
+        fail_limit=_daily_answers("DAILY_VISITOR_FAILS", 5),
+    )
 
 _free = _make_free_limit()
 
@@ -1485,7 +1526,9 @@ class Handler(BaseHTTPRequestHandler):
                 if eth_code is None:
                     eth_type = "Ethereum code lookup: not available (" + (_results.get("eth_code_reason") or "not available") + ")"
                     missed.append("Ethereum code")
-                elif eth_code in ("0x", "0x0", "") or len(eth_code) <= 4:
+                elif address_kind(eth_code) == "helper":
+                    eth_type = "Ethereum: " + HELPER_WALLET
+                elif address_kind(eth_code) == "wallet":
                     eth_type = "Ethereum: NO contract code — this is a plain wallet address (EOA), not a token/smart contract. Do not treat it as a buyable token contract."
                 else:
                     eth_type = f"Ethereum: smart contract code present ({len(eth_code)//2 - 1} bytes bytecode approx)"
@@ -1570,7 +1613,9 @@ class Handler(BaseHTTPRequestHandler):
                 if lcai_code is None:
                     lcai_line = "Lightchain: not available (" + (_results.get("lcai_code_reason") or "not available") + ")"
                     missed.append("Lightchain code")
-                elif lcai_code in ("0x", "0x0", "") or len(lcai_code) <= 4:
+                elif address_kind(lcai_code) == "helper":
+                    lcai_line = "Lightchain: " + HELPER_WALLET
+                elif address_kind(lcai_code) == "wallet":
                     lcai_line = "Lightchain: no contract code at this address (not a Lightchain smart contract / token)"
                 else:
                     lcai_line = "Lightchain: contract code present at this address"
@@ -1606,17 +1651,18 @@ class Handler(BaseHTTPRequestHandler):
                     elif ls_addr.get("is_contract"):
                         ls_extra = f"Lightscan: is_contract=true, name={ls_addr.get('name') or 'unnamed'}"
                     else:
-                        ls_extra = "Lightscan: No transactions found"
-                    sc_fact = chain_lightscan("smart-contracts/" + _address)
-                    if sc_fact.get("ok") and isinstance(sc_fact.get("value"), dict):
-                        sc = sc_fact["value"]
-                        if sc.get("source_code") or sc.get("is_verified"):
-                            ls_extra += "; Lightscan source: VERIFIED / published"
-                        elif sc.get("creation_status"):
-                            ls_extra += f"; Lightscan creation_status={sc.get('creation_status')}"
-                    elif not sc_fact.get("ok"):
-                        missed.append("Lightscan source")
-                        ls_extra += "; source not available (" + (sc_fact.get("reason") or "not available") + ")"
+                        ls_extra = "Lightscan: looked up the address; it is not a token there"
+                    if address_kind(lcai_code) == "contract":
+                        sc_fact = chain_lightscan("smart-contracts/" + _address)
+                        if sc_fact.get("ok") and isinstance(sc_fact.get("value"), dict):
+                            sc = sc_fact["value"]
+                            if sc.get("source_code") or sc.get("is_verified"):
+                                ls_extra += "; Lightscan source: VERIFIED / published"
+                            elif sc.get("creation_status"):
+                                ls_extra += f"; Lightscan creation_status={sc.get('creation_status')}"
+                        elif not sc_fact.get("ok"):
+                            missed.append("Lightscan source")
+                            ls_extra += "; source not available (" + (sc_fact.get("reason") or "not available") + ")"
 
                 chain_context = (
                     f"{eth_type}\n"
@@ -1810,8 +1856,10 @@ class Handler(BaseHTTPRequestHandler):
             if not fact or not fact.get("ok"):
                 missed.append(label)
                 return "unknown", "not available (" + ((fact or {}).get("reason") or "not available") + ")"
-            code = fact.get("value")
-            if code in ("0x", "0x0", "") or not code or len(code) <= 4:
+            kind_name = address_kind(fact.get("value"))
+            if kind_name == "helper":
+                return "wallet", HELPER_WALLET
+            if kind_name == "wallet":
                 return "wallet", "plain wallet (EOA)"
             return "contract", "smart contract"
 
@@ -2132,7 +2180,10 @@ class Handler(BaseHTTPRequestHandler):
                     if raw is None:
                         missed.append(label)
                         return "not available (" + (reason or "not available") + ")"
-                    if len(raw) > 4:
+                    kind_name = address_kind(raw)
+                    if kind_name == "helper":
+                        return HELPER_WALLET
+                    if kind_name == "contract":
                         return "Smart contract"
                     return "Regular wallet"
 
@@ -2177,6 +2228,9 @@ class Handler(BaseHTTPRequestHandler):
     - Address is a smart contract (deployed bytecode) on either chain
     - 3 or more transactions in the last 50 going to ERC-4337 EntryPoint contracts — humans do NOT manually submit UserOperations repeatedly; this is always automated
     - Nonce over 1000 with all activity concentrated on one or two routers
+
+    Code of this form is a person's wallet with a smart-wallet helper turned on. It is no sign of a bot and no warning by itself.
+    A high number of transactions over several years is not proof of a bot by itself.
 
     LIKELY BOT signals:
     - Majority of transactions going to DEX routers (Uniswap, 1inch, SushiSwap, 0x, the Lightchain router) with no other activity

@@ -31,6 +31,21 @@ S = {}
 LOCK = threading.Lock()
 
 
+def _begin_step(name):
+    with LOCK:
+        S["step_on"][name] += 1
+        if S["step_on"][name] > 1:
+            S["step_refused"] += 1
+            S["step_on"][name] -= 1
+            return False
+    return True
+
+
+def _end_step(name):
+    with LOCK:
+        S["step_on"][name] -= 1
+
+
 class R:
     def __init__(self, code, body):
         self.status_code = code
@@ -71,29 +86,43 @@ class Req:
                 "delegateAuthorized": True,
             })
         if url.endswith("/sortition/request"):
-            S["draws"] += 1
-            return R(200, {
-                "reqId": "0xab",
-                "worker": "0x" + ("22" * 20),
-                "workerEncryptionKey": PUB,
-                "disputerEncryptionKey": PUB,
-            })
+            if not _begin_step("draw"):
+                return R(500, {"message": "step overlap"})
+            try:
+                if S.get("step_pause"):
+                    real_sleep(S["step_pause"])
+                S["draws"] += 1
+                return R(200, {
+                    "reqId": "0xab",
+                    "worker": "0x" + ("22" * 20),
+                    "workerEncryptionKey": PUB,
+                    "disputerEncryptionKey": PUB,
+                })
+            finally:
+                _end_step("draw")
         if url.endswith("/keys"):
-            S["keys"] += 1
-            if S["fail_keys"] > 0:
-                S["fail_keys"] -= 1
-                return R(500, {"message": "session step failed"})
-            raw = bytes.fromhex(json["encWorkerKey"][2:])
-            point = EllipticCurvePublicNumbers(
-                int.from_bytes(raw[1:33], "big"),
-                int.from_bytes(raw[33:65], "big"),
-                SECP256R1(),
-            ).public_key()
-            key = AESGCM(PRIV.exchange(ECDH(), point)).decrypt(raw[65:77], raw[77:], None)
-            sid = str(S["next_id"])
-            S["next_id"] += 1
-            S["sessions"][sid] = {"key": key}
-            return R(200, {"sessionId": sid, "txHash": "0x1"})
+            if not _begin_step("session"):
+                return R(500, {"message": "step overlap"})
+            try:
+                if S.get("step_pause"):
+                    real_sleep(S["step_pause"])
+                S["keys"] += 1
+                if S["fail_keys"] > 0:
+                    S["fail_keys"] -= 1
+                    return R(500, {"message": "session step failed"})
+                raw = bytes.fromhex(json["encWorkerKey"][2:])
+                point = EllipticCurvePublicNumbers(
+                    int.from_bytes(raw[1:33], "big"),
+                    int.from_bytes(raw[33:65], "big"),
+                    SECP256R1(),
+                ).public_key()
+                key = AESGCM(PRIV.exchange(ECDH(), point)).decrypt(raw[65:77], raw[77:], None)
+                sid = str(S["next_id"])
+                S["next_id"] += 1
+                S["sessions"][sid] = {"key": key}
+                return R(200, {"sessionId": sid, "txHash": "0x1"})
+            finally:
+                _end_step("session")
         if url.endswith("/blobs"):
             sid = str(json["sessionId"])
             blob = base64.b64decode(json["data"])
@@ -105,8 +134,18 @@ class Req:
         raise Exception("request")
 
     def _messages(self, url):
+        if not _begin_step("submit"):
+            return R(500, {"message": "step overlap"})
         sid = url.rstrip("/").split("/")[-2]
         S["messages"] += 1
+        try:
+            if S.get("step_pause"):
+                real_sleep(S["step_pause"])
+            return self._messages_body(sid)
+        finally:
+            _end_step("submit")
+
+    def _messages_body(self, sid):
         with LOCK:
             S["inflight"] += 1
             if S["inflight"] > 1:
@@ -199,6 +238,9 @@ def reset():
         "balance_mode": "plain",
         "balance_reads": 0,
         "nonce_inflight": False,
+        "step_on": {"draw": 0, "session": 0, "submit": 0},
+        "step_refused": 0,
+        "step_pause": 0,
     })
 
 
@@ -378,7 +420,50 @@ def main():
     if accepted.count(True) != 1:
         raise SystemExit("count 299")
 
+    reset()
+    S["step_pause"] = 0.2
+    client = make_client()
+    prompts = ["six-%d" % i for i in range(6)]
+    out = [None] * 6
+    times = [0.0] * 6
+    started = real_time()
+
+    def run_one(index):
+        began = real_time()
+        try:
+            out[index] = ("ok", ask(client, prompts[index], 30))
+        except Exception as exc:
+            out[index] = ("err", str(exc)[:40])
+        times[index] = real_time() - began
+
+    threads = [threading.Thread(target=run_one, args=(i,)) for i in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=40)
+    wall = real_time() - started
+    print("L6G SIX", " ".join("%.2f" % item for item in times), "wall", round(wall, 2))
+    if [item[1] for item in out] != prompts or S["step_refused"] or wall >= 3.0:
+        raise SystemExit("six")
+
+    reset()
+    client = make_client()
+    spent = limiter.lcai_spent()
+    seen = client._thread_state()
+    seen.budget = 360
+    seen.deadline = real_time() + 80
+    try:
+        client._open_job("eighty", None, None, True)
+    except Exception as exc:
+        if str(exc) != "busy, try again" or S["draws"] or S["deposits"] or S["messages"]:
+            raise SystemExit("eighty")
+        if abs(limiter.lcai_spent() - spent) > 1e-9:
+            raise SystemExit("eighty paid")
+    else:
+        raise SystemExit("eighty opened")
+
     print("L6F PARALLEL")
+    print("L6G EIGHTY")
 
 
 if __name__ == "__main__":

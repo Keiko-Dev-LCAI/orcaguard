@@ -6,7 +6,7 @@ Replaces the retired classic /api/sessions/select path (which now 401s network-w
 
 Each inference reports which worker served it (self.last_worker) so the jury can
 draw 5 DISTINCT jurors (dedupe by worker, redraw duplicates). Up to AIVM_PARALLEL
-answers run at once. A job is opened while no other job of this server is opening.
+answers run at once. Draw, session, and submit each take their own turn.
 
 Private key stays in env (LIGHTCHAIN_PRIVATE_KEY) — never log it.
 """
@@ -18,6 +18,7 @@ import re
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from urllib.parse import quote as url_quote
 
 _LOG_ADDR = re.compile(r"0x[a-fA-F0-9]{40}(?![a-fA-F0-9])")
@@ -370,9 +371,9 @@ _aivm_tx_lock = threading.Lock()
 # How many answers may be in progress at once. The rest wait their turn.
 AIVM_PARALLEL = max(1, int(os.environ.get("AIVM_PARALLEL", "4")))
 _aivm_turns = threading.BoundedSemaphore(AIVM_PARALLEL)
-# The gateway sends one wallet's transactions one at a time, so jobs are opened one
-# at a time. Only the long part, waiting for the answer, runs side by side.
-_aivm_opening = threading.Lock()
+# Opening a job takes three gateway steps. Two jobs never do the same step at once,
+# but one can draw while another submits. Waiting for a step counts toward the end time.
+_aivm_step = {"draw": threading.Lock(), "session": threading.Lock(), "submit": threading.Lock()}
 AIVM_OPEN_TRIES = 3
 AIVM_BUSY_WAITS = (2, 3, 5, 8, 12, 15)
 _BUSY_AI = "busy, try again"
@@ -440,6 +441,44 @@ class AIVMClient:
         time.sleep(min(seconds, left))
         if time.time() >= deadline:
             raise RuntimeError(_BUSY_AI)
+
+    def _seconds_left(self):
+        seen = self._thread_state()
+        deadline = getattr(seen, "deadline", None)
+        if deadline is None:
+            return None
+        return deadline - time.time()
+
+    def _page_too_short(self):
+        """The visitor page waits 360s and a draw needs 90s, so under 90s left a job is not opened.
+
+        A shorter whole budget is its own wait. The checks use a few seconds and still open.
+        """
+        seen = self._thread_state()
+        budget = getattr(seen, "budget", None)
+        if budget is None or float(budget) < 360:
+            return False
+        left = self._seconds_left()
+        if left is None:
+            return False
+        return left < AIVM_DRAW_TIMEOUT
+
+    @contextmanager
+    def _gateway_step(self, name):
+        """Hold one gateway step. The wait ends when the page's time is gone."""
+        lock = _aivm_step[name]
+        left = self._seconds_left()
+        if left is None:
+            lock.acquire()
+        elif left <= 0 or not lock.acquire(timeout=max(0.0, left)):
+            raise RuntimeError(_BUSY_AI)
+        try:
+            left = self._seconds_left()
+            if left is not None and left <= 0:
+                raise RuntimeError(_BUSY_AI)
+            yield
+        finally:
+            lock.release()
 
     def _last_nonce(self):
         """Pending and latest transaction counts. A fake wallet with no counter is skipped."""
@@ -666,8 +705,10 @@ class AIVMClient:
 
     def run_inference(self, prompt, timeout_secs=360, model_name=None, fallback_name=None, meter=True):
         seen = self._thread_state()
-        deadline = time.time() + float(timeout_secs)
+        budget = float(timeout_secs)
+        deadline = time.time() + budget
         seen.deadline = deadline
+        seen.budget = budget
         remaining = deadline - time.time()
         if remaining <= 0 or not _aivm_turns.acquire(timeout=max(0, remaining)):
             raise RuntimeError(_BUSY_AI)
@@ -721,10 +762,9 @@ class AIVMClient:
             seen.promised = 0
 
     def _run_inference(self, prompt, timeout_secs=360, model_name=None, fallback_name=None, meter=True):
-        """Open the job while nobody else is opening one, then wait on the same deadline."""
-        with _aivm_opening:
-            ws, frames, complete, ws_err = self._open_job(
-                prompt, model_name, fallback_name, meter)
+        """Open the job one gateway step at a time, then wait on the same deadline."""
+        ws, frames, complete, ws_err = self._open_job(
+            prompt, model_name, fallback_name, meter)
         deadline = getattr(self._thread_state(), "deadline", None)
         if deadline is None:
             deadline = time.time() + timeout_secs
@@ -752,6 +792,9 @@ class AIVMClient:
     def _open_job(self, prompt, model_name, fallback_name, meter):
         """Draw a worker and hand it the prompt. NotOpened means nothing was submitted."""
         import websocket as _ws
+
+        if self._page_too_short():
+            raise RuntimeError(_BUSY_AI)
 
         req = self._req
         print(f"  [AIVM] starting sortition inference ({len(prompt)} chars)", flush=True)
@@ -788,8 +831,11 @@ class AIVMClient:
         primary_name = (model_name or AIVM_MODEL).strip() or AIVM_MODEL
         if model_name is None and fallback_name is None:
             fallback_name = AIVM_MODEL_FALLBACK
-        model, draw, req_id = choose_model(
-            models, primary_name, fallback_name, _drawing)
+        with self._gateway_step("draw"):
+            if self._page_too_short():
+                raise RuntimeError(_BUSY_AI)
+            model, draw, req_id = choose_model(
+                models, primary_name, fallback_name, _drawing)
         model_id = model["id"]
         print(f"  [AIVM] model: {model.get('name')} id={str(model_id)[:12]}…", flush=True)
         self._thread_state().worker = (draw.get("worker") or "").lower() or None
@@ -801,14 +847,15 @@ class AIVMClient:
             enc_worker = _ecdh_wrap(session_key, _decode_pubkey(draw["workerEncryptionKey"]))
             enc_disputer = _ecdh_wrap(session_key, _decode_pubkey(draw["disputerEncryptionKey"]))
 
-            opened = self._api_json(
-                "POST", f"/api/sessions/sortition/{req_id}/keys",
-                json_body={
-                    "encWorkerKey": _hex0x(enc_worker),
-                    "encDisputerKey": _hex0x(enc_disputer),
-                },
-                timeout=30,
-            )
+            with self._gateway_step("session"):
+                opened = self._api_json(
+                    "POST", f"/api/sessions/sortition/{req_id}/keys",
+                    json_body={
+                        "encWorkerKey": _hex0x(enc_worker),
+                        "encDisputerKey": _hex0x(enc_disputer),
+                    },
+                    timeout=30,
+                )
             session_id = opened.get("sessionId")
             if session_id is None or session_id == "":
                 raise RuntimeError("sortition keys call created no session")
@@ -903,11 +950,12 @@ class AIVMClient:
             raise NotOpened(str(exc)) from exc
 
         try:
-            submitted = self._api_json(
-                "POST", f"/api/sessions/{session_id}/messages",
-                json_body={"blobHash": blob_hash},
-                timeout=30,
-            )
+            with self._gateway_step("submit"):
+                submitted = self._api_json(
+                    "POST", f"/api/sessions/{session_id}/messages",
+                    json_body={"blobHash": blob_hash},
+                    timeout=30,
+                )
         except Exception as exc:
             try:
                 ws.close()
