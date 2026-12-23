@@ -81,6 +81,9 @@
   .result-danger { background: rgba(255,68,68,0.07); border: 1px solid rgba(255,68,68,0.3); }
   .result-pending { background: rgba(0,212,255,0.05); border: 1px solid rgba(0,212,255,0.2); }
   .result-invalid { background: rgba(255,170,0,0.07); border: 1px solid rgba(255,170,0,0.2); }
+  .result-note { background: rgba(255,255,255,0.04); border: 1px solid var(--border); }
+  .note-title { font-weight: 700; font-size: 20px; margin-bottom: 8px; color: var(--text); }
+  .ai-wallet-note { font-size: 18px; color: var(--muted); line-height: 1.5; margin: 0 0 12px; }
   .verdict-badge { display: inline-block; font-size: 20px; font-weight: 800; margin-bottom: 10px; }
   .result-text { font-size: 18px; line-height: 1.7; white-space: pre-wrap; }
   .result-links { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
@@ -365,7 +368,8 @@
       <div class="page-title" id="contractTitle">🔍 Check a Contract Address</div>
       <div class="page-sub" id="contractSub">Paste any token contract address before you buy, approve, or interact with it. OrcaGuard checks known lists, live explorer data when possible, and AI analysis — then gives a plain-English SAFE / CAUTION / DANGER verdict.</div>
 
-      <div class="check-box">
+      <div class="check-box" data-ai>
+        <div class="ai-wallet-note" data-ai-note>A free wallet signature is needed before this check.</div>
         <div class="check-label" id="contractLabel">Token or Contract Address</div>
         <div class="input-row">
           <input class="check-input" id="contractInput" placeholder="0x9cA8530CA349c966Fe9ef903Df17a75B8A778927" />
@@ -401,7 +405,8 @@
       <div class="page-title" id="urlTitle">🔗 Check a Website</div>
       <div class="page-sub" id="urlSub">Before connecting your wallet to any website, paste the URL here first. One wrong click on a phishing site can drain your entire wallet in seconds.</div>
 
-      <div class="check-box">
+      <div class="check-box" data-ai>
+        <div class="ai-wallet-note" data-ai-note>A free wallet signature is needed before this check.</div>
         <div class="check-label" id="urlLabel">Website URL</div>
         <div class="input-row">
           <input class="check-input" id="urlInput" placeholder="https://app.uniswap.org" />
@@ -456,7 +461,8 @@
         <div class="result-box" id="walletResult"></div>
       </div>
 
-      <div class="check-box" style="margin-top:24px">
+      <div class="check-box" style="margin-top:24px" data-ai>
+        <div class="ai-wallet-note" data-ai-note>A free wallet signature is needed before this check.</div>
         <div class="check-label" id="walletBotLabel">🤖 Trading Bot Detector</div>
         <div style="font-size:18px;color:var(--muted);margin-bottom:12px;line-height:1.6" id="walletBotDesc">Paste any wallet address to check if it looks like a trading bot. OrcaGuard will check on-chain activity on both Ethereum and Lightchain, then give you a plain-English verdict.</div>
         <div class="input-row">
@@ -870,6 +876,7 @@
     <div class="page" id="page-ask">
       <div class="page-title" id="askTitle">🤖 Ask OrcaGuard</div>
       <div class="page-sub" id="askSub">Not sure if something is safe? Describe it and ask. OrcaGuard will give you a plain-English verdict powered by Lightchain AIVM — the same network you're protecting yourself to participate in.</div>
+      <div class="ai-wallet-note" id="askPowered" data-ai-note>A free wallet signature is needed before this check.</div>
 
       <div class="ai-panel">
         <div class="ai-messages" id="aiMessages">
@@ -889,7 +896,6 @@ I'll give you a straight answer in plain English. 🛡️</div>
           <button class="ai-send" id="aiSend" onclick="sendAsk()">Send</button>
         </div>
       </div>
-      <div style="font-size:18px;color:var(--muted);margin-top:10px" id="askPowered">Powered by Lightchain AIVM · Free to use</div>
     </div>
 
 <div style="text-align:center;padding:8px;padding-bottom:72px;font-size:18px;">
@@ -909,7 +915,7 @@ I'll give you a straight answer in plain English. 🛡️</div>
   </div>
 </div>
 
-<script src="i18n-ui.js?v=20261206-1"></script>
+<script src="i18n-ui.js?v=20261222-1"></script>
 <script>
 const BACKEND_URL = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
   ? 'http://localhost:8186'
@@ -1193,15 +1199,57 @@ async function sha256Hex(text) {
   }).join('');
 }
 
-async function signGuard(action, extra) {
-  if (!window.ethereum) throw new Error('Connect a wallet to run an AI check.');
-  const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+let _guardProvider = null;
+let _guardAccount = '';
+
+function connectedProvider() {
+  if (_wcProv && _wcProv.accounts && _wcProv.accounts.length) return _wcProv;
+  if (_guardProvider && _guardAccount) return _guardProvider;
+  const injected = window.ethereum;
+  if (injected && (injected.selectedAddress || (injected.accounts && injected.accounts.length))) return injected;
+  return null;
+}
+
+function accountOn(provider) {
+  if (!provider) return '';
+  if (provider === _wcProv && provider.accounts && provider.accounts[0]) return provider.accounts[0];
+  if (_guardAccount && provider === _guardProvider) return _guardAccount;
+  return provider.selectedAddress || (provider.accounts && provider.accounts[0]) || '';
+}
+
+async function connectGuardWallet() {
+  let provider = connectedProvider();
+  if (!provider) {
+    provider = window.ethereum || null;
+    if (!provider && window.WCEthereumProvider) {
+      const ok = await connectViaWalletConnect();
+      if (!ok) return null;
+      provider = _wcProv;
+    }
+  }
+  if (!provider) return null;
+  const accounts = await provider.request({ method: 'eth_requestAccounts' });
   const account = accounts && accounts[0];
-  if (!account) throw new Error('Connect a wallet to run an AI check.');
-  const wallet = account.toLowerCase();
+  if (!account) return null;
+  _guardProvider = provider;
+  _guardAccount = account;
+  window._guardWallet = String(account).toLowerCase();
+  return account;
+}
+
+async function signGuard(action, extra) {
+  const provider = connectedProvider();
+  const account = accountOn(provider);
+  if (!provider || !account) {
+    const err = new Error('NEED_WALLET');
+    err.code = 'NEED_WALLET';
+    throw err;
+  }
+  _guardProvider = provider;
+  const wallet = String(account).toLowerCase();
   window._guardWallet = wallet;
   const message = 'OrcaGuard|' + action + '|' + wallet + '|' + Math.floor(Date.now() / 1000) + '|' + extra;
-  const signature = await window.ethereum.request({
+  const signature = await provider.request({
     method: 'personal_sign',
     params: [message, account]
   });
@@ -1210,20 +1258,91 @@ async function signGuard(action, extra) {
 
 async function postGuard(path, payload, action, extraText) {
   async function once(body) {
-    const r = await fetch(BACKEND_URL + path, {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(body)
-    });
-    const d = await r.json().catch(function () { return {}; });
-    return { status: r.status, d: d };
+    try {
+      const r = await fetch(BACKEND_URL + path, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body)
+      });
+      const d = await r.json().catch(function () { return {}; });
+      return { status: r.status, body: d, signed: !!body.signature };
+    } catch (e) {
+      return { status: 0, body: {}, signed: false };
+    }
   }
   let res = await once(payload);
-  if (res.status === 401 || res.d.authRequired) {
+  if (!(res.status === 401 || (res.body && res.body.authRequired))) return res;
+  if (!connectedProvider()) return Object.assign(res, { needWallet: true });
+  try {
     const auth = await signGuard(action, await sha256Hex(extraText));
     res = await once(Object.assign({}, payload, auth));
+  } catch (e) {
+    if (e && e.code === 'NEED_WALLET') return { status: 401, body: {}, needWallet: true, signed: false };
+    if (e && e.code === 4001) return { status: 401, body: {}, declined: true, signed: false };
+    throw e;
   }
-  return res.d;
+  return res;
+}
+
+function guardKind(res) {
+  const status = res.status;
+  const d = res.body || {};
+  if (res.declined) return 'declined';
+  if ((status === 401 || d.authRequired) && !res.signed) return 'need';
+  if (status === 401 || d.authRequired) return 'plain';
+  if (status === 429 || d.limitReached) return 'limit';
+  if (status === 503 || d.error === 'busy, try again') return 'busy';
+  if (status === 0 || status >= 500) return 'down';
+  return 'data';
+}
+
+function explainGuard(res) {
+  const kind = guardKind(res);
+  const d = res.body || {};
+  if (kind === 'need') return { title: t('ai_not_checked'), text: t('ai_need_signature'), connect: true };
+  if (kind === 'declined') return { title: t('ai_not_checked'), text: t('ai_sign_stopped'), connect: true };
+  if (kind === 'busy') return { title: '', text: t('ai_busy'), connect: false };
+  if (kind === 'limit') return { title: '', text: d.error || d.message || t('ai_limit'), connect: false };
+  if (kind === 'down') return { title: '', text: t('ai_down'), connect: false };
+  if (kind === 'plain') return { title: '', text: d.error || d.message || t('ai_need_signature'), connect: false };
+  return null;
+}
+
+function showGuardNote(el, info, retry) {
+  const chat = el.classList && el.classList.contains('ai-msg');
+  el.className = chat ? 'ai-msg bot' : 'result-box result-note';
+  el.style.display = 'block';
+  el.textContent = '';
+  if (info.title) {
+    const h = document.createElement('div');
+    h.className = 'note-title';
+    h.textContent = info.title;
+    el.appendChild(h);
+  }
+  const p = document.createElement('div');
+  p.className = 'result-text';
+  p.textContent = info.text;
+  el.appendChild(p);
+  if (info.connect && retry) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'check-btn';
+    b.style.marginTop = '14px';
+    b.textContent = t('ai_connect_btn');
+    b.addEventListener('click', function () {
+      b.disabled = true;
+      Promise.resolve(connectGuardWallet()).then(function (account) {
+        b.disabled = false;
+        if (account) retry();
+      }).catch(function () { b.disabled = false; });
+    });
+    el.appendChild(b);
+  }
+}
+
+function pollFailText(err) {
+  if (err && err === t('msg_poll_timeout')) return t('ai_slow');
+  return t('ai_unfinished');
 }
 
 // ── Contract checker ───────────────────────────────────────────────────
@@ -1233,29 +1352,30 @@ async function checkContract() {
   if (!input) return;
 
   btn.disabled = true; btn.textContent = t('btn_checking');
-  showResult('contractResult', 'pending', t('msg_checking_contract'), null);
+  const box = document.getElementById('contractResult');
 
   try {
-    const d = await postGuard('/api/check-contract', {address: input, lang: currentLang()}, 'contract', input.toLowerCase());
-
-    if (d.limitReached) {
-      showResult('contractResult', 'caution', d.error, []);
-    } else if (d.quick) {
+    const res = await postGuard('/api/check-contract', {address: input, lang: currentLang()}, 'contract', input.toLowerCase());
+    const info = explainGuard(res);
+    if (info) { showGuardNote(box, info, checkContract); return; }
+    const d = res.body || {};
+    if (d.quick) {
       showResult('contractResult', d.verdict, d.note || d.name, d.links || []);
     } else if (d.jobId) {
       const liveLinks = [d.etherscanUrl, d.lightscanUrl].filter(Boolean);
       showResult('contractResult', 'pending', t('msg_analyzing_ai'), liveLinks.length ? liveLinks : null);
       pollJob(d.jobId,
         answer => showResult('contractResult', guessVerdict(answer), answer, liveLinks),
-        err    => showResult('contractResult', 'caution', t('msg_ai_failed', {err: err}), liveLinks)
+        err => showGuardNote(box, { title: '', text: pollFailText(err), connect: false })
       );
-    } else if (d.error) {
-      showResult('contractResult', 'caution', d.error, []);
+    } else {
+      showGuardNote(box, { title: '', text: d.error || t('ai_down'), connect: false });
     }
   } catch (e) {
-    showResult('contractResult', 'caution', (e && e.message) || t('msg_server_unavailable'), []);
+    showGuardNote(box, { title: '', text: t('ai_down'), connect: false });
+  } finally {
+    btn.disabled = false; btn.textContent = t('contract_btn');
   }
-  btn.disabled = false; btn.textContent = t('contract_btn');
 }
 
 // ── URL checker ────────────────────────────────────────────────────────
@@ -1277,14 +1397,14 @@ async function checkURL() {
   } catch (_) {}
 
   btn.disabled = true; btn.textContent = t('btn_checking');
-  showResult('urlResult', 'pending', t('msg_checking_url'), null);
+  const box = document.getElementById('urlResult');
 
   try {
-    const d = await postGuard('/api/check-url', {url: input, lang: currentLang()}, 'url', input);
-
-    if (d.limitReached) {
-      showResult('urlResult', 'caution', d.error, []);
-    } else if (d.quick) {
+    const res = await postGuard('/api/check-url', {url: input, lang: currentLang()}, 'url', input);
+    const info = explainGuard(res);
+    if (info) { showGuardNote(box, info, checkURL); return; }
+    const d = res.body || {};
+    if (d.quick) {
       const msg = d.name ? (d.verdict === 'safe' ? t('msg_url_safe') : (d.note || t('msg_url_caution')))
                          : (d.note || (d.warnings ? d.warnings.join('\n') : ''));
       showResult('urlResult', d.verdict, msg, []);
@@ -1292,15 +1412,16 @@ async function checkURL() {
       showResult('urlResult', 'pending', t('msg_analyzing_ai'), null);
       pollJob(d.jobId,
         answer => showResult('urlResult', guessVerdict(answer), answer, []),
-        err    => showResult('urlResult', 'caution', t('msg_ai_failed', {err: err}), [])
+        err => showGuardNote(box, { title: '', text: pollFailText(err), connect: false })
       );
-    } else if (d.error) {
-      showResult('urlResult', 'caution', d.error, []);
+    } else {
+      showGuardNote(box, { title: '', text: d.error || t('ai_down'), connect: false });
     }
   } catch (e) {
-    showResult('urlResult', 'caution', (e && e.message) || t('msg_server_unavailable'), []);
+    showGuardNote(box, { title: '', text: t('ai_down'), connect: false });
+  } finally {
+    btn.disabled = false; btn.textContent = t('url_btn');
   }
-  btn.disabled = false; btn.textContent = t('url_btn');
 }
 
 // ── Wallet verifier ────────────────────────────────────────────────────
@@ -1352,28 +1473,28 @@ async function checkBot() {
   }
 
   btn.disabled = true; btn.textContent = t('btn_checking');
-  showResult('botResult', 'pending', t('msg_bot_checking'), null);
+  const box = document.getElementById('botResult');
 
   try {
-    const d = await postGuard('/api/check-bot', {address: input, lang: currentLang()}, 'bot', input.toLowerCase());
-    if (d.limitReached) {
-      showResult('botResult', 'caution', d.error, []);
-    } else if (d.jobId) {
+    const res = await postGuard('/api/check-bot', {address: input, lang: currentLang()}, 'bot', input.toLowerCase());
+    const info = explainGuard(res);
+    if (info) { showGuardNote(box, info, checkBot); return; }
+    const d = res.body || {};
+    if (d.jobId) {
       const esUrl = d.etherscanUrl || '';
       showResult('botResult', 'pending', t('msg_bot_checking_ai'), null);
-      btn.disabled = false; btn.textContent = t('wallet_bot_btn');
       pollJob(d.jobId,
         answer => showResult('botResult', guessVerdict(answer), answer, esUrl ? [esUrl] : []),
-        err    => showResult('botResult', 'caution', t('msg_bot_failed', {err: err}), esUrl ? [esUrl] : [])
+        err => showGuardNote(box, { title: '', text: pollFailText(err), connect: false })
       );
       return;
-    } else if (d.error) {
-      showResult('botResult', 'caution', d.error, []);
     }
+    showGuardNote(box, { title: '', text: d.error || t('ai_down'), connect: false });
   } catch (e) {
-    showResult('botResult', 'caution', t('msg_bot_server'), []);
+    showGuardNote(box, { title: '', text: t('ai_down'), connect: false });
+  } finally {
+    btn.disabled = false; btn.textContent = t('wallet_bot_btn');
   }
-  btn.disabled = false; btn.textContent = t('wallet_bot_btn');
 }
 
 // ── Ask OrcaGuard ──────────────────────────────────────────────────────
@@ -1402,26 +1523,39 @@ async function sendAsk() {
   input.value = '';
 
   addMsg(q, 'user');
-  const loading = addMsg(t('msg_ask_analyzing'), 'bot');
+  const loading = addMsg('', 'bot');
 
   try {
-    const d = await postGuard('/api/ask', {question: q, lang: currentLang()}, 'ask', q);
-    if (d.limitReached) { loading.textContent = '⚠️ ' + d.error; return; }
-    if (!d.jobId) throw new Error(d.error || 'No job ID');
-    loading.textContent = t('msg_ask_progress', {job: d.jobId});
+    await finishAsk(q, loading);
+  } finally {
+    _askActive = false;
+    input.disabled = false;
+    btn.disabled = false;
+    input.focus();
+  }
+}
 
+async function finishAsk(q, loading) {
+  try {
+    const res = await postGuard('/api/ask', {question: q, lang: currentLang()}, 'ask', q);
+    const info = explainGuard(res);
+    if (info) {
+      showGuardNote(loading, info, function () { finishAsk(q, loading); });
+      return;
+    }
+    const d = res.body || {};
+    if (!d.jobId) {
+      showGuardNote(loading, { title: '', text: d.error || t('ai_down'), connect: false });
+      return;
+    }
+    loading.textContent = t('btn_checking');
     pollJob(d.jobId,
       answer => { loading.textContent = answer; },
-      err    => { loading.textContent = t('msg_ask_error', {err: err}); }
+      err => { showGuardNote(loading, { title: '', text: pollFailText(err), connect: false }); }
     );
   } catch (e) {
-    loading.textContent = t('msg_ask_unavailable');
+    showGuardNote(loading, { title: '', text: t('ai_down'), connect: false });
   }
-
-  _askActive = false;
-  input.disabled = false;
-  btn.disabled = false;
-  input.focus();
 }
 
 function guessVerdict(text) {
@@ -1445,9 +1579,8 @@ let _wcProv = null;
 
 async function connectViaWalletConnect() {
   if (!window.WCEthereumProvider) { return false; }
-  const btn = document.getElementById('auditConnectBtn');
   const errEl = document.getElementById('auditConnectError');
-  errEl.style.display = 'none';
+  if (errEl) errEl.style.display = 'none';
   try {
     _wcProv = await window.WCEthereumProvider.init({
       projectId: '3c6a0da53258912a28923198ddac3333',
@@ -1456,12 +1589,20 @@ async function connectViaWalletConnect() {
       rpcMap: { 9200: 'https://rpc.mainnet.lightchain.ai' }
     });
     await _wcProv.enable();
-    window.ethereum = _wcProv;
+    _guardProvider = _wcProv;
+    const first = _wcProv.accounts && _wcProv.accounts[0];
+    if (first) {
+      _guardAccount = first;
+      window._guardWallet = String(first).toLowerCase();
+    }
+    try { if (!window.ethereum) window.ethereum = _wcProv; } catch (e) {}
     return true;
   } catch(e) {
     if (!e || e.message?.includes('User rejected') || e.message?.includes('rejected') || e.code === 4001) return false;
-    errEl.textContent = t('msg_audit_wc_failed');
-    errEl.style.display = 'block';
+    if (errEl) {
+      errEl.textContent = t('msg_audit_wc_failed');
+      errEl.style.display = 'block';
+    }
     return false;
   }
 }
@@ -1471,10 +1612,12 @@ async function connectWalletAudit() {
   const errEl = document.getElementById('auditConnectError');
   errEl.style.display = 'none';
 
-  if (!window.ethereum) {
+  let provider = connectedProvider() || window.ethereum || null;
+  if (!provider) {
     if (window.WCEthereumProvider) {
       const ok = await connectViaWalletConnect();
       if (!ok) return;
+      provider = _wcProv;
     } else {
       errEl.textContent = t('msg_audit_no_wallet');
       errEl.style.display = 'block';
@@ -1486,12 +1629,15 @@ async function connectWalletAudit() {
   btn.textContent = t('btn_connecting');
 
   try {
-    const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+    _guardProvider = provider;
+    const accounts = await provider.request({ method: 'eth_requestAccounts' });
     const address  = accounts[0];
-    const chainId  = (await window.ethereum.request({ method: 'eth_chainId' })).toLowerCase();
+    _guardAccount = address;
+    window._guardWallet = String(address).toLowerCase();
+    const chainId  = (await provider.request({ method: 'eth_chainId' })).toLowerCase();
 
     // Native balance of the *currently selected* network
-    const balHex   = await window.ethereum.request({ method: 'eth_getBalance', params: [address, 'latest'] });
+    const balHex   = await provider.request({ method: 'eth_getBalance', params: [address, 'latest'] });
     const nativeBal = (parseInt(balHex, 16) / 1e18);
 
     // Labels differ by chain: ETH mainnet vs Lightchain native LCAI
@@ -1501,7 +1647,7 @@ async function connectWalletAudit() {
       ethLabel = nativeBal.toFixed(4) + ' ETH';
       try {
         const data   = '0x70a08231' + address.slice(2).padStart(64, '0');
-        const lcaiHex = await window.ethereum.request({ method: 'eth_call', params: [{ to: LCAI_CONTRACT, data }, 'latest'] });
+        const lcaiHex = await provider.request({ method: 'eth_call', params: [{ to: LCAI_CONTRACT, data }, 'latest'] });
         lcaiLabel = (parseInt(lcaiHex, 16) / 1e18).toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' LCAI (ERC-20)';
       } catch(e) { lcaiLabel = 'Error'; }
     } else if (chainId === '0x23f0') {
@@ -1676,13 +1822,13 @@ async function scanAirdrops() {
   out.innerHTML = '<div style="color:var(--muted);font-size:18px;padding:10px 0">' + t('msg_airdrop_fetching') + '</div>';
 
   try {
-    const d = await postGuard('/api/scan-airdrops', { address: _auditAddress, lang: currentLang() }, 'airdrop', _auditAddress.toLowerCase());
-
-    if (d.limitReached) {
-      out.innerHTML = '<div style="color:var(--yellow);font-size:18px;padding:10px 0">' + t('msg_airdrop_limit', {msg: esc(d.message || d.error || '')}) + '</div>';
-      if (d.flagged && d.flagged.length) {
-        out.innerHTML += _renderFlaggedTokens(d.flagged, false);
-      }
+    const res = await postGuard('/api/scan-airdrops', { address: _auditAddress, lang: currentLang() }, 'airdrop', _auditAddress.toLowerCase());
+    const info = explainGuard(res);
+    const d = res.body || {};
+    if (info) {
+      out.textContent = '';
+      showGuardNote(out, info, info.connect ? scanAirdrops : null);
+      if (d.flagged && d.flagged.length) out.insertAdjacentHTML('beforeend', _renderFlaggedTokens(d.flagged, false));
       btn.disabled = false;
       btn.textContent = t('audit_airdrop_btn');
       return;
@@ -1702,7 +1848,7 @@ async function scanAirdrops() {
       return;
     }
 
-    out.innerHTML = '<div style="color:var(--muted);font-size:18px;padding:10px 0">' + t('msg_airdrop_ai', {count: d.flaggedCount, job: esc(d.jobId)}) + '</div>';
+    out.innerHTML = '<div style="color:var(--muted);font-size:18px;padding:10px 0">' + t('msg_analyzing_ai') + '</div>';
     for (let i = 0; i < 60; i++) {
       await new Promise(res => setTimeout(res, 3000));
       const jr = await fetch(guardJobUrl(d.jobId));
@@ -1787,8 +1933,14 @@ async function switchAuditNetwork(hexChainId, name) {
     : document.getElementById('auditSwitchLcai');
   btn.disabled = true;
   btn.textContent = t('btn_switching');
+  const provider = connectedProvider() || _guardProvider || window.ethereum;
+  if (!provider) {
+    btn.disabled = false;
+    btn.textContent = hexChainId === '0x1' ? t('audit_switch_eth') : t('audit_switch_lcai');
+    return;
+  }
   try {
-    await window.ethereum.request({
+    await provider.request({
       method: 'wallet_switchEthereumChain',
       params: [{ chainId: hexChainId }]
     });
@@ -1798,7 +1950,7 @@ async function switchAuditNetwork(hexChainId, name) {
     if (e.code === 4902) {
       // Chain not added yet — add Lightchain Mainnet
       try {
-        await window.ethereum.request({
+        await provider.request({
           method: 'wallet_addEthereumChain',
           params: [{
             chainId: '0x23f0',
@@ -1822,6 +1974,13 @@ async function switchAuditNetwork(hexChainId, name) {
 
 function disconnectAudit() {
   _auditAddress = '';
+  _guardAccount = '';
+  _guardProvider = null;
+  window._guardWallet = '';
+  if (_wcProv && _wcProv.disconnect) {
+    try { _wcProv.disconnect(); } catch (e) {}
+  }
+  _wcProv = null;
   document.getElementById('auditConnectBox').style.display = 'block';
   document.getElementById('auditResults').style.display = 'none';
   document.getElementById('auditConnectBtn').disabled = false;

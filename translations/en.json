@@ -137,7 +137,7 @@
   "ask_welcome": "Hey! I'm OrcaGuard. I help protect crypto holders from scams, phishing, and bad contracts.\n\nAsk me anything:\n• \"Is this contract address safe?\" (paste it)\n• \"I got a random token airdropped — what do I do?\"\n• \"Is this website the real Uniswap?\"\n• \"Someone in Discord is asking for my seed phrase\"\n• \"Where can I safely buy LCAI?\"\n\nI'll give you a straight answer in plain English. 🛡️",
   "ask_ph": "Describe what you're unsure about...",
   "ask_send": "Send",
-  "ask_powered": "Powered by Lightchain AIVM · Free to use",
+  "ask_powered": "A free wallet signature is needed before this check.",
   "terms_modal_title": "📋 Terms & Disclaimer",
   "terms_close": "Close",
   "terms_updated": "Last updated: December 2026 · OrcaGuard — Built on Lightchain",

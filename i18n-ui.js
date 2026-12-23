@@ -4,7 +4,16 @@ window.ORCAGUARD_I18N = {
     android_download: "📲 Download Android App",
     android_hint: "Download → open file → tap Install. Allow unknown apps if your phone asks.",
     ask_ph: "Describe what you're unsure about...",
-    ask_powered: "Powered by Lightchain AIVM · Free to use",
+    ask_powered: "A free wallet signature is needed before this check.",
+    ai_not_checked: "Not checked yet",
+    ai_need_signature: "A free wallet signature is needed.",
+    ai_connect_btn: "Connect",
+    ai_busy: "The checker is busy. Try again in a few minutes.",
+    ai_down: "The checker could not be reached. Try again in a few minutes.",
+    ai_slow: "This check is taking too long. Try again.",
+    ai_unfinished: "The check did not finish. Try again.",
+    ai_sign_stopped: "The signature was not finished.",
+    ai_limit: "You have used today's free checks. Come back tomorrow.",
     ask_send: "Send",
     ask_sub: "Not sure if something is safe? Describe it and ask. OrcaGuard will give you a plain-English verdict powered by Lightchain AIVM — the same network you're protecting yourself to participate in.",
     ask_title: "🤖 Ask OrcaGuard",
@@ -1817,4 +1826,7 @@ window.applyI18n = function() {
   if (welcome) welcome.textContent = t('ask_welcome');
   if (typeof updateServerBadge === 'function') updateServerBadge();
   if (typeof resetActionButtons === 'function') resetActionButtons();
+  document.querySelectorAll('[data-ai-note]').forEach(function (el) {
+    el.textContent = t('ask_powered');
+  });
 };
