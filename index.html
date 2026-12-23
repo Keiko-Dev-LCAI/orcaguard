@@ -94,6 +94,17 @@
   .result-links { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
   .result-link { font-size: 18px; color: var(--cyan); text-decoration: none; background: rgba(0,212,255,0.1); border: 1px solid rgba(0,212,255,0.2); border-radius: 4px; padding: 5px 12px; }
   .result-link:hover { background: rgba(0,212,255,0.2); }
+  .result-text.ai-blocks, .ai-msg.ai-blocks { white-space: normal; }
+  .ai-blocks p { margin: 0 0 8px; }
+  .ai-blocks h1, .ai-blocks h2, .ai-blocks h3, .ai-blocks h4, .ai-blocks h5, .ai-blocks h6 { font-weight: 800; margin: 12px 0 6px; line-height: 1.35; color: var(--text); }
+  .ai-blocks h1 { font-size: 22px; }
+  .ai-blocks h2 { font-size: 20px; }
+  .ai-blocks h3, .ai-blocks h4, .ai-blocks h5, .ai-blocks h6 { font-size: 18px; }
+  .ai-blocks ul, .ai-blocks ol { margin: 0 0 8px; padding-left: 1.25em; }
+  .ai-blocks li { margin: 2px 0; }
+  .ai-blocks pre { margin: 0 0 8px; padding: 10px 12px; overflow: auto; background: rgba(0,0,0,0.25); border-radius: 8px; white-space: pre-wrap; }
+  .ai-blocks code { font-family: ui-monospace, monospace; font-size: 0.92em; }
+  .ai-blocks a { color: var(--cyan); }
 
   .info-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 24px 26px; margin-bottom: 16px; }
   .info-card-title { font-weight: 700; font-size: 22px; margin-bottom: 12px; display: flex; align-items: center; gap: 10px; }
@@ -1159,9 +1170,121 @@ function safeHttpUrl(url) {
   }
 }
 
+function appendAnswerInline(parent, text) {
+  var re = /\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*([^*\n]+)\*\*|`([^`\n]+)`|(https?:\/\/[^\s<>\]]+)/g;
+  var last = 0;
+  var match;
+  while ((match = re.exec(text))) {
+    if (match.index > last) parent.appendChild(document.createTextNode(text.slice(last, match.index)));
+    if (match[1] != null) {
+      var href = safeHttpUrl(match[2]);
+      if (href) {
+        var link = document.createElement('a');
+        link.href = href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = match[1];
+        parent.appendChild(link);
+      } else {
+        parent.appendChild(document.createTextNode(match[0]));
+      }
+    } else if (match[3] != null) {
+      var strong = document.createElement('strong');
+      strong.textContent = match[3];
+      parent.appendChild(strong);
+    } else if (match[4] != null) {
+      var code = document.createElement('code');
+      code.textContent = match[4];
+      parent.appendChild(code);
+    } else if (match[5] != null) {
+      var bare = match[5].replace(/[),.;:]+$/, '');
+      var tail = match[5].slice(bare.length);
+      var bareHref = safeHttpUrl(bare);
+      if (bareHref) {
+        var bareLink = document.createElement('a');
+        bareLink.href = bareHref;
+        bareLink.target = '_blank';
+        bareLink.rel = 'noopener noreferrer';
+        bareLink.textContent = bare;
+        parent.appendChild(bareLink);
+        if (tail) parent.appendChild(document.createTextNode(tail));
+      } else {
+        parent.appendChild(document.createTextNode(match[0]));
+      }
+    }
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+}
+
+function fillAnswer(el, raw) {
+  if (!el) return;
+  el.replaceChildren();
+  el.classList.add('ai-blocks');
+  var lines = String(raw == null ? '' : raw).replace(/\r\n/g, '\n').split('\n');
+  var i = 0;
+  while (i < lines.length) {
+    var line = lines[i];
+    if (line.indexOf('```') === 0) {
+      var buf = [];
+      i += 1;
+      while (i < lines.length && lines[i].indexOf('```') !== 0) {
+        buf.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      var pre = document.createElement('pre');
+      var fenced = document.createElement('code');
+      fenced.textContent = buf.join('\n');
+      pre.appendChild(fenced);
+      el.appendChild(pre);
+      continue;
+    }
+    var heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (heading) {
+      var h = document.createElement('h' + heading[1].length);
+      appendAnswerInline(h, heading[2]);
+      el.appendChild(h);
+      i += 1;
+      continue;
+    }
+    if (/^[-*•]\s+/.test(line)) {
+      var ul = document.createElement('ul');
+      while (i < lines.length && /^[-*•]\s+/.test(lines[i])) {
+        var item = document.createElement('li');
+        appendAnswerInline(item, lines[i].replace(/^[-*•]\s+/, ''));
+        ul.appendChild(item);
+        i += 1;
+      }
+      el.appendChild(ul);
+      continue;
+    }
+    if (/^\d+\.\s+/.test(line)) {
+      var ol = document.createElement('ol');
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i])) {
+        var numbered = document.createElement('li');
+        appendAnswerInline(numbered, lines[i].replace(/^\d+\.\s+/, ''));
+        ol.appendChild(numbered);
+        i += 1;
+      }
+      el.appendChild(ol);
+      continue;
+    }
+    if (line.trim() === '') {
+      i += 1;
+      continue;
+    }
+    var p = document.createElement('p');
+    appendAnswerInline(p, line);
+    el.appendChild(p);
+    i += 1;
+  }
+}
+
 // ── Result rendering ───────────────────────────────────────────────────
 function showResult(boxId, verdict, content, links) {
   const box = document.getElementById(boxId);
+  if (!box) return;
   const cls = verdict === 'safe' ? 'result-safe'
             : verdict === 'danger' ? 'result-danger'
             : verdict === 'caution' ? 'result-caution'
@@ -1174,28 +1297,34 @@ function showResult(boxId, verdict, content, links) {
               : verdict === 'caution' ? t('verdict_caution')
               : verdict === 'pending' ? t('verdict_analyzing')
               : '';
-  let html = '';
-  if (titled) {
-    html += '<div class="verdict-badge">' + esc(emoji) + '</div>';
-    html += '<div class="result-text">' + esc(content) + '</div>';
-  } else {
-    const parts = String(content == null ? '' : content).split('\n');
-    const title = (parts.shift() || '').trim();
-    const rest = parts.join('\n').trim();
-    if (title) html += '<div class="note-title">' + esc(title) + '</div>';
-    if (rest) html += '<div class="result-text">' + esc(rest) + '</div>';
+  box.className = 'result-box ' + cls;
+  box.replaceChildren();
+  if (titled && emoji) {
+    const badge = document.createElement('div');
+    badge.className = 'verdict-badge';
+    badge.textContent = emoji;
+    box.appendChild(badge);
   }
+  const text = document.createElement('div');
+  text.className = 'result-text';
+  fillAnswer(text, content);
+  box.appendChild(text);
   if (links && links.length) {
-    html += '<div class="result-links">';
-    links.forEach(l => {
+    const wrap = document.createElement('div');
+    wrap.className = 'result-links';
+    links.forEach(function (l) {
       const href = safeHttpUrl(l);
       if (!href) return;
-      html += '<a href="' + esc(href) + '" target="_blank" rel="noopener" class="result-link">' + esc(href.replace(/^https?:\/\//, '')) + '</a>';
+      const a = document.createElement('a');
+      a.href = href;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.className = 'result-link';
+      a.textContent = href.replace(/^https?:\/\//, '');
+      wrap.appendChild(a);
     });
-    html += '</div>';
+    if (wrap.childNodes.length) box.appendChild(wrap);
   }
-  box.className = 'result-box ' + cls;
-  box.innerHTML = html;
   box.style.display = 'block';
   bringStartIntoView(box);
 }
@@ -1612,7 +1741,7 @@ async function finishAsk(q, loading) {
     }
     loading.textContent = t('btn_checking');
     pollJob(d.jobId,
-      answer => { loading.textContent = answer; },
+      answer => { fillAnswer(loading, answer); bringStartIntoView(loading); },
       err => { showGuardNote(loading, { title: '', text: pollFailText(err), connect: false }); }
     );
   } catch (e) {
@@ -1969,7 +2098,7 @@ async function scanAirdrops() {
     }
 
     if (!d.jobId) {
-      out.innerHTML = _renderScanResult(null, d);
+      paintScan(out, null, d);
       btn.disabled = false;
       btn.textContent = t('btn_scan_again');
       return;
@@ -1981,7 +2110,7 @@ async function scanAirdrops() {
       const jr = await fetch(guardJobUrl(d.jobId));
       const jd = await jr.json();
       if (jd.status === 'done') {
-        out.innerHTML = _renderScanResult(jd.answer, jd);
+        paintScan(out, jd.answer, jd);
         btn.disabled = false;
         btn.textContent = t('btn_scan_again');
         return;
@@ -2021,6 +2150,12 @@ function _renderAllTokensList(tokens) {
     _renderTokenCards(tokens) + '</div>';
 }
 
+function paintScan(out, aiText, data) {
+  out.innerHTML = _renderScanResult(aiText, data);
+  var slot = out.querySelector('.ai-answer-slot');
+  if (slot) fillAnswer(slot, aiText || '');
+}
+
 function _renderScanResult(aiText, data) {
   const total   = data.total || 0;
   const flagged = data.flagged || [];
@@ -2043,7 +2178,7 @@ function _renderScanResult(aiText, data) {
     '<div style="font-weight:700;color:#ff6666;font-size:18px;margin-bottom:8px">' + t('msg_scan_found', {flagged: flagged.length, total: total}) + '</div>';
 
   if (aiText) {
-    html += '<div style="font-size:18px;line-height:1.8;color:var(--text);white-space:pre-wrap;margin-bottom:12px">' + esc(aiText) + '</div>';
+    html += '<div class="ai-answer-slot"></div>';
   }
 
   html += _renderFlaggedTokens(flagged, false);
