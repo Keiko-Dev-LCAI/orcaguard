@@ -33,7 +33,7 @@ store.orcaguard_lang = 'es';
 const staleStamp = H.es.audit_sub;
 H.es.audit_sub = 'stale';
 const fallback = ctx.window.t('audit_sub');
-if (!fallback.startsWith('Connect your wallet')) {
+if (!fallback.startsWith('Paste an address')) {
   console.error('stale line did not show English');
   process.exit(1);
 }

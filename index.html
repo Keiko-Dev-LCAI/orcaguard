@@ -51,6 +51,7 @@
   .lang-section-title { font-size: 18px; font-weight: 700; color: var(--text); margin-bottom: 4px; }
   .lang-section-sub { font-size: 14px; color: var(--muted); margin-bottom: 10px; line-height: 1.45; }
   .lang-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #mobileLangGrid { margin-top: 12px; }
   .lang-btn { padding: 10px 8px; border-radius: 10px; border: 2px solid var(--border);
     background: rgba(0,0,0,0.25); color: var(--text); font-size: 14px; cursor: pointer; font-family: inherit; }
   .lang-btn.active { border-color: var(--cyan); background: rgba(0,212,255,0.12); }
@@ -153,11 +154,11 @@
   .mobile-more-panel.open { display: grid; }
   .mobile-more-item { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 12px 10px; font-size: 16px; font-family: inherit; font-weight: 700; cursor: pointer; text-align: left; }
   .mobile-nav-btn {
-    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    display: flex; flex: 0 0 auto; flex-direction: column; align-items: center; gap: 4px;
     padding: 10px 16px 12px;
     border: none; background: none; cursor: pointer;
     color: var(--muted); font-size: 18px; font-weight: 600;
-    font-family: inherit; min-width: 70px;
+    font-family: inherit;
     transition: color 0.15s; white-space: nowrap;
     border-top: 2px solid transparent;
   }
@@ -304,7 +305,7 @@
       <div class="check-box" style="margin-bottom:18px;border-color:rgba(0,212,255,0.3)">
         <div class="check-label" id="quickCheckLabel">⚡ Quick check — paste anything</div>
         <div class="input-row">
-          <input class="check-input" id="quickCheckInput" data-result="quickCheckResult" onkeydown="quickCheckKey(event)" placeholder="Paste a token address, a website, or describe the situation…" />
+          <input class="check-input" id="quickCheckInput" data-result="quickCheckResult" placeholder="Paste a token address, a website, or describe the situation…" />
           <button class="check-btn" id="quickCheckBtn" onclick="quickCheck()">Check</button>
         </div>
         <div style="font-size:16px;color:var(--muted);margin-top:8px" id="quickCheckHint">A 0x address goes to the Contract Checker, a website to the Website Checker, anything else to Ask OrcaGuard.</div>
@@ -333,7 +334,7 @@
         <div class="section-card" onclick="showPage('audit')">
           <div class="section-card-icon">🔐</div>
           <div class="section-card-title" id="cardAuditT">Wallet Audit</div>
-          <div class="section-card-desc" id="cardAuditD">Connect your wallet for an instant health check — balances, network, and scam token scan.</div>
+          <div class="section-card-desc" id="cardAuditD">Paste an address for a health check. Connecting a wallet is the second choice.</div>
         </div>
         <div class="section-card" onclick="showPage('breach')">
           <div class="section-card-icon">🔓</div>
@@ -498,13 +499,19 @@
     <!-- WALLET AUDIT -->
     <div class="page" id="page-audit">
       <div class="page-title" id="auditTitle">🔐 Wallet Audit</div>
-      <div class="page-sub" id="auditSub">Connect your wallet for an instant health check — network, balances, and a hygiene report. Your wallet address is sent to the server to scan. Other checks run in your browser.</div>
+      <div class="page-sub" id="auditSub">Paste an address for the same report. Connecting a wallet is the second choice. Your address is sent to the server to scan. Other checks run in your browser.</div>
 
       <div class="check-box" id="auditConnectBox">
-        <div style="text-align:center;padding:24px 0">
-          <div style="font-size:52px;margin-bottom:16px">🔐</div>
-          <div style="font-size:19px;font-weight:700;margin-bottom:8px;color:#fff" id="auditConnectTitle">Connect your wallet to start</div>
-          <div style="font-size:18px;color:var(--muted);margin-bottom:24px;max-width:420px;margin-left:auto;margin-right:auto;line-height:1.6" id="auditConnectDesc">Works with MetaMask and Trust Wallet browser. We only read your public address and balances — we never request transaction approval.</div>
+        <div class="check-label" id="auditPasteLabel">Address</div>
+        <div class="input-row">
+          <input class="check-input" id="auditPasteInput" placeholder="0x..." />
+          <button class="check-btn" id="auditPasteBtn" onclick="auditPastedAddress()">Check this address</button>
+        </div>
+        <div style="font-size:18px;color:var(--muted);margin-top:8px" id="auditPasteHint">Type or paste an address. You get the same report.</div>
+        <div id="auditPasteError" style="margin-top:14px;font-size:18px;color:var(--yellow);display:none"></div>
+        <div style="text-align:center;padding:24px 0 8px">
+          <div style="font-size:19px;font-weight:700;margin-bottom:8px;color:#fff" id="auditConnectTitle">Or connect a wallet</div>
+          <div style="font-size:18px;color:var(--muted);margin-bottom:24px;max-width:420px;margin-left:auto;margin-right:auto;line-height:1.6" id="auditConnectDesc">Connecting is the second choice. A browser wallet works. We only read the public address and balances.</div>
           <button class="check-btn" onclick="connectWalletAudit()" id="auditConnectBtn" style="padding:15px 44px;font-size:18px">Connect Wallet</button>
           <div id="auditConnectError" style="margin-top:14px;font-size:18px;color:var(--yellow);display:none"></div>
         </div>
@@ -918,15 +925,12 @@ I'll give you a straight answer in plain English. 🛡️</div>
 <div style="text-align:center;padding:16px 20px;border-top:1px solid rgba(255,255,255,0.07);">
   <a href="https://keiko-dev-lcai.github.io/orcapod/" target="_blank" style="color:#7ec8e3;font-size:18px;text-decoration:none;font-weight:600;letter-spacing:.02em;"><span id="footerPod">🐬 Other Orca dApps →</span></a>
 </div>
-<!-- X HANDLE -->
-<div style="text-align:center;padding:6px 16px 12px;font-size:13px;opacity:0.65;"><a href="https://x.com/KeikoDevLCAI" target="_blank" rel="noopener" style="color:#9b7fe8;text-decoration:none;font-weight:600;">𝕏 @KeikoDevLCAI</a></div>
-<!-- dev contact footer -->
-<div style="text-align:center;padding:8px 16px 16px;font-size:18px;opacity:0.5;"><span id="footerContact">Questions or ideas? </span><a href="https://orcamail.ai" target="_blank" rel="noopener" style="color:#6c47ff;font-weight:600;text-decoration:none;"><span id="footerContactLink">Contact Developer via OrcaMail &#x1F42C;</span></a></div>
+<div style="text-align:center;padding:8px 16px 16px;font-size:18px;opacity:0.5;"><span id="footerContact">Questions or ideas? </span><a href="https://x.com/KeikoDevLCAI" target="_blank" rel="noopener" style="color:#6c47ff;font-weight:600;text-decoration:none;"><span id="footerContactLink">Contact on X @KeikoDevLCAI</span></a></div>
 
   </div>
 </div>
 
-<script src="i18n-ui.js?v=20261222-6"></script>
+<script src="i18n-ui.js?v=20261222-7"></script>
 <script>
 const BACKEND_URL = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
   ? 'http://localhost:8186'
@@ -1035,7 +1039,17 @@ function quickCheck(){
   showPage('ask');
   const ai = document.getElementById('aiInput'); if (ai) { ai.value = v; ai.focus(); }
 }
-function quickCheckKey(e){ if (e && e.key === 'Enter') quickCheck(); }
+document.addEventListener('keydown', function (event) {
+  if (!event || event.key !== 'Enter' || event.shiftKey) return;
+  const input = event.target;
+  if (!input || !input.classList || !input.classList.contains('check-input')) return;
+  const parent = input.parentElement;
+  if (!parent) return;
+  const btn = parent.querySelector('.check-btn');
+  if (!btn || btn.disabled) return;
+  event.preventDefault();
+  btn.click();
+});
 
 // ── PWA: service worker + install prompt ─────────────────────────────────
 if ('serviceWorker' in navigator) {
@@ -1183,6 +1197,7 @@ function showResult(boxId, verdict, content, links) {
   box.className = 'result-box ' + cls;
   box.innerHTML = html;
   box.style.display = 'block';
+  bringStartIntoView(box);
 }
 
 function fieldHint(input) {
@@ -1379,6 +1394,7 @@ function showGuardNote(el, info, retry) {
     });
     el.appendChild(b);
   }
+  bringStartIntoView(el);
 }
 
 function pollFailText(err) {
@@ -1541,13 +1557,18 @@ async function checkBot() {
 // ── Ask OrcaGuard ──────────────────────────────────────────────────────
 let _askActive = false;
 
+function bringStartIntoView(el) {
+  if (!el || !el.scrollIntoView) return;
+  el.scrollIntoView({ block: 'start', inline: 'nearest' });
+}
+
 function addMsg(text, type) {
   const msgs = document.getElementById('aiMessages');
   const div = document.createElement('div');
   div.className = 'ai-msg ' + type;
   div.textContent = text;
   msgs.appendChild(div);
-  msgs.scrollTop = msgs.scrollHeight;
+  bringStartIntoView(div);
   return div;
 }
 
@@ -1648,6 +1669,102 @@ async function connectViaWalletConnect() {
   }
 }
 
+function showAuditReport(info) {
+  _auditAddress = info.address;
+  document.getElementById('auditAddress').textContent = info.address.slice(0, 8) + '...' + info.address.slice(-6);
+  const label = document.getElementById('auditConnectedLabel');
+  if (label) label.textContent = info.connected ? t('audit_connected_label') : t('audit_address_label');
+  document.getElementById('auditConnectBox').style.display = 'none';
+  document.getElementById('auditResults').style.display = 'block';
+  document.getElementById('auditNetwork').innerHTML = info.networkHtml;
+  document.getElementById('auditEth').textContent = info.ethLabel;
+  document.getElementById('auditLcai').textContent = info.lcaiLabel;
+  const ethBtn = document.getElementById('auditSwitchEth');
+  const lcBtn = document.getElementById('auditSwitchLcai');
+  if (info.connected) {
+    ethBtn.style.display = info.chainId !== '0x1' ? 'inline-block' : 'none';
+    lcBtn.style.display = info.chainId !== '0x23f0' ? 'inline-block' : 'none';
+  } else {
+    ethBtn.style.display = 'none';
+    lcBtn.style.display = 'none';
+  }
+  syncSwitchTip();
+  const checks = info.checks || [];
+  const checksEl = document.getElementById('auditChecks');
+  const scored = checks.filter(c => c.ok !== null);
+  const passed = scored.filter(c => c.ok).length;
+  const pct = scored.length ? Math.round((passed / scored.length) * 100) : 0;
+  const scoreColor = pct >= 80 ? 'var(--green)' : pct >= 50 ? 'var(--yellow)' : 'var(--red)';
+  const scoreLabel = pct >= 80 ? 'Healthy' : pct >= 50 ? 'Needs attention' : 'At risk';
+  let scoreHtml = '';
+  if (scored.length) {
+    scoreHtml = '<div style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:14px 16px;margin-bottom:12px">'
+      + '<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px">'
+      + '<span style="font-size:17px;color:var(--text);font-weight:700">Wallet hygiene</span>'
+      + '<span style="font-size:17px;color:' + scoreColor + ';font-weight:700">' + pct + '% · ' + scoreLabel + ' (' + passed + '/' + scored.length + ')</span></div>'
+      + '<div style="height:8px;border-radius:6px;background:rgba(255,255,255,0.08);overflow:hidden"><div style="height:100%;width:' + pct + '%;background:' + scoreColor + '"></div></div></div>';
+  }
+  checksEl.innerHTML = scoreHtml + checks.map(c => {
+    const icon  = c.ok === null ? '🔗' : (c.ok ? '✅' : '⚠️');
+    const color = c.ok === null ? 'rgba(0,212,255,0.08)' : (c.ok ? 'rgba(0,230,118,0.07)' : 'rgba(255,170,0,0.07)');
+    const border= c.ok === null ? 'rgba(0,212,255,0.2)' : (c.ok ? 'rgba(0,230,118,0.25)' : 'rgba(255,170,0,0.3)');
+    return '<div style="background:' + color + ';border:1px solid ' + border + ';border-radius:10px;padding:14px 16px;font-size:18px;display:flex;gap:12px;align-items:flex-start"><span style="font-size:18px;flex-shrink:0">' + icon + '</span><span style="line-height:1.6">' + esc(c.text) + '</span></div>';
+  }).join('');
+  try { loadAuditHoldings(info.address); } catch (e) {}
+  bringStartIntoView(document.getElementById('auditResults'));
+}
+
+async function auditPastedAddress() {
+  const input = document.getElementById('auditPasteInput');
+  const btn = document.getElementById('auditPasteBtn');
+  const errEl = document.getElementById('auditPasteError');
+  const address = (input && input.value || '').trim();
+  if (errEl) errEl.style.display = 'none';
+  if (!address) {
+    if (errEl) { errEl.textContent = t('audit_paste_hint'); errEl.style.display = 'block'; }
+    return;
+  }
+  if (!/^0x[0-9a-fA-F]{40}$/.test(address)) {
+    if (errEl) { errEl.textContent = t('msg_bot_invalid'); errEl.style.display = 'block'; }
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = t('btn_checking'); }
+  try {
+    const r = await fetch(BACKEND_URL + '/api/check-wallet', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ address: address })
+    });
+    const d = await r.json();
+    const facts = d.facts || null;
+    if (!facts || !facts.eth || !facts.lcai) {
+      if (errEl) { errEl.textContent = d.note || t('ai_down'); errEl.style.display = 'block'; }
+      return;
+    }
+    const ethBal = Number(facts.eth.balance || 0);
+    const lcaiBal = Number(facts.lcai.balance || 0);
+    const checks = [];
+    if (ethBal < 0.005) checks.push({ ok: false, text: t('audit_check_low_eth', { bal: ethBal.toFixed(4) }) });
+    else checks.push({ ok: true, text: t('audit_check_eth_ok') });
+    if (lcaiBal > 0) checks.push({ ok: true, text: t('audit_check_lcai_native') });
+    else checks.push({ ok: false, text: t('audit_check_lcai_native_low') });
+    checks.push({ ok: null, text: t('audit_check_revoke') });
+    showAuditReport({
+      address: address,
+      connected: false,
+      chainId: '',
+      networkHtml: esc(t('net_eth')) + ' · ' + esc(t('net_lcai')),
+      ethLabel: ethBal.toFixed(4) + ' ETH',
+      lcaiLabel: lcaiBal.toFixed(4) + ' LCAI ' + t('native_suffix'),
+      checks: checks
+    });
+  } catch (e) {
+    if (errEl) { errEl.textContent = t('ai_down'); errEl.style.display = 'block'; }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = t('audit_paste_btn'); }
+  }
+}
+
 async function connectWalletAudit() {
   const btn = document.getElementById('auditConnectBtn');
   const errEl = document.getElementById('auditConnectError');
@@ -1698,23 +1815,7 @@ async function connectWalletAudit() {
       ethLabel = nativeBal.toFixed(4) + ' (native)';
     }
 
-    // Display
-    _auditAddress = address;
-    document.getElementById('auditAddress').textContent = address.slice(0,8) + '...' + address.slice(-6);
-    document.getElementById('auditConnectBox').style.display = 'none';
-    document.getElementById('auditResults').style.display = 'block';
-
     const net = netInfo(chainId);
-    document.getElementById('auditNetwork').innerHTML = '<span style="color:' + net.color + '">' + esc(net.name) + '</span>';
-    document.getElementById('auditEth').textContent = ethLabel;
-    document.getElementById('auditLcai').textContent = lcaiLabel;
-
-    // Show switch-network button for known chains
-    document.getElementById('auditSwitchEth').style.display  = (chainId !== '0x1')     ? 'inline-block' : 'none';
-    document.getElementById('auditSwitchLcai').style.display = (chainId !== '0x23f0')  ? 'inline-block' : 'none';
-    syncSwitchTip();
-
-    // Health checks
     const checks = [];
 
     if (net.ok) {
@@ -1742,31 +1843,15 @@ async function connectWalletAudit() {
     }
 
     checks.push({ ok: null, text: t('audit_check_revoke') });
-
-    const checksEl = document.getElementById('auditChecks');
-    // Wallet hygiene score — share of scored checks that passed (link-only items excluded).
-    const scored = checks.filter(c => c.ok !== null);
-    const passed = scored.filter(c => c.ok).length;
-    const pct = scored.length ? Math.round((passed / scored.length) * 100) : 0;
-    const scoreColor = pct >= 80 ? 'var(--green)' : pct >= 50 ? 'var(--yellow)' : 'var(--red)';
-    const scoreLabel = pct >= 80 ? 'Healthy' : pct >= 50 ? 'Needs attention' : 'At risk';
-    let scoreHtml = '';
-    if (scored.length) {
-      scoreHtml = '<div style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:14px 16px;margin-bottom:12px">'
-        + '<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px">'
-        + '<span style="font-size:17px;color:var(--text);font-weight:700">Wallet hygiene</span>'
-        + '<span style="font-size:17px;color:' + scoreColor + ';font-weight:700">' + pct + '% · ' + scoreLabel + ' (' + passed + '/' + scored.length + ')</span></div>'
-        + '<div style="height:8px;border-radius:6px;background:rgba(255,255,255,0.08);overflow:hidden"><div style="height:100%;width:' + pct + '%;background:' + scoreColor + '"></div></div></div>';
-    }
-    checksEl.innerHTML = scoreHtml + checks.map(c => {
-      const icon  = c.ok === null ? '🔗' : (c.ok ? '✅' : '⚠️');
-      const color = c.ok === null ? 'rgba(0,212,255,0.08)' : (c.ok ? 'rgba(0,230,118,0.07)' : 'rgba(255,170,0,0.07)');
-      const border= c.ok === null ? 'rgba(0,212,255,0.2)' : (c.ok ? 'rgba(0,230,118,0.25)' : 'rgba(255,170,0,0.3)');
-      return '<div style="background:' + color + ';border:1px solid ' + border + ';border-radius:10px;padding:14px 16px;font-size:18px;display:flex;gap:12px;align-items:flex-start"><span style="font-size:18px;flex-shrink:0">' + icon + '</span><span style="line-height:1.6">' + esc(c.text) + '</span></div>';
-    }).join('');
-
-    // Load Lightchain / Filament holdings (KEIKO etc.) from Lightscan via backend
-    try { loadAuditHoldings(address); } catch (e) {}
+    showAuditReport({
+      address: address,
+      connected: true,
+      chainId: chainId,
+      networkHtml: '<span style="color:' + net.color + '">' + esc(net.name) + '</span>',
+      ethLabel: ethLabel,
+      lcaiLabel: lcaiLabel,
+      checks: checks
+    });
 
   } catch(e) {
     errEl.textContent = e.code === 4001 ? t('msg_audit_cancelled') : t('msg_audit_error', {err: e.message});
@@ -2106,6 +2191,48 @@ function toggleMobileMore() {
   const panel = document.getElementById('mobileMorePanel');
   if (panel) panel.classList.toggle('open');
 }
+function syncMoreFromSidebar() {
+  const panel = document.getElementById('mobileMorePanel');
+  if (!panel) return;
+  const open = panel.classList.contains('open');
+  panel.innerHTML = '';
+  const home = document.getElementById('mnavHome');
+  const rows = [{ page: 'home', name: home ? home.textContent : '' }];
+  document.querySelectorAll('.sidebar-nav .nav-item').forEach(function (item) {
+    const page = (item.id || '').replace(/^nav-/, '');
+    const label = item.querySelector('span:last-child');
+    if (!page || !label) return;
+    rows.push({ page: page, name: label.textContent });
+  });
+  rows.forEach(function (row) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mobile-more-item';
+    btn.textContent = row.name;
+    btn.onclick = function () {
+      showPage(row.page);
+      panel.classList.remove('open');
+    };
+    panel.appendChild(btn);
+  });
+  if (open) panel.classList.add('open');
+}
+function fitMobileNav() {
+  const nav = document.getElementById('mobileNav');
+  const inner = nav && nav.querySelector('.mobile-nav-inner');
+  if (!inner) return;
+  const buttons = Array.from(inner.querySelectorAll('.mobile-nav-btn'));
+  buttons.forEach(function (b) { b.hidden = false; });
+  if (getComputedStyle(nav).display === 'none') return;
+  const room = inner.clientWidth;
+  let used = 0;
+  buttons.forEach(function (b) {
+    const width = b.offsetWidth;
+    if (used + width > room) b.hidden = true;
+    else used += width;
+  });
+}
+window.addEventListener('resize', fitMobileNav);
 function initLanguagePickers() {
   const onPick = () => applyI18n();
   buildLanguageGrid('langGrid', onPick);
@@ -2194,7 +2321,7 @@ showPage('home');
     </div>
   </div>
 </div>
-<div id="_dctoast" style="display:none;position:fixed;bottom:24px;right:24px;background:#6c47ff;color:#fff;padding:10px 18px;border-radius:8px;font-size:18px;z-index:9999;box-shadow:0 2px 16px rgba(0,0,0,.4);"><span id="toastCopiedText">Wallet copied! Opening OrcaMail&#x2026;</span></div>
+<div id="_dctoast" style="display:none;position:fixed;bottom:24px;right:24px;background:#6c47ff;color:#fff;padding:10px 18px;border-radius:8px;font-size:18px;z-index:9999;box-shadow:0 2px 16px rgba(0,0,0,.4);"><span id="toastCopiedText">Opens X @KeikoDevLCAI</span></div>
 <script>
 applyI18n();
 </script>

@@ -1,6 +1,7 @@
 """One visitor stays one visitor."""
 import importlib.util
 import os
+import sys
 import tempfile
 import unittest
 
@@ -11,6 +12,10 @@ os.environ.pop("LIGHTCHAIN_PRIVATE_KEY", None)
 for _name in list(os.environ):
     if _name.startswith("RAILWAY_"):
         os.environ.pop(_name, None)
+
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
 _SPEC = importlib.util.spec_from_file_location(
     "orcaguard_visitor",

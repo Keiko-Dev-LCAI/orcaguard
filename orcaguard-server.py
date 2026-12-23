@@ -990,13 +990,13 @@ def _auth_caller(data, action, extra):
         return None, (401, "A wallet signature is required.")
     return wallet, None
 
-_free = None
+def _make_free_limit():
+    from free_limit import FreeLimit
+    return FreeLimit(_data_dir())
+
+_free = _make_free_limit()
 
 def _free_limit():
-    global _free
-    if _free is None:
-        from free_limit import FreeLimit
-        _free = FreeLimit(_data_dir())
     return _free
 
 def _reserve_answer(handler):
@@ -1048,6 +1048,9 @@ def _try_slot():
         _ai_active += 1
         return {"handed": False}
 
+def _reserve_ai():
+    return _try_slot()
+
 def _release_ai():
     global _ai_active
     with _ai_active_lock:
@@ -1060,16 +1063,67 @@ def _begin_ai(handler):
     handler._send_error(_BUSY_AI, 503)
     return None
 
+def _arm_ai(work, job_id):
+    work.ai_mark = {"sent": False, "refused": False, "job_id": job_id}
+    return work
+
+def _ai_ready(work):
+    """The call is about to leave. No key is a refusal, not a sent job."""
+    mark = work.ai_mark
+    if get_aivm_client() is None:
+        mark["refused"] = True
+        if mark.get("job_id"):
+            _remember_job(mark["job_id"], {
+                "status": "error",
+                "ts": time.time(),
+                "error": "AI check failed.",
+            })
+        return False
+    mark["sent"] = True
+    return True
+
 def _start_ai(work):
+    """Run one check. A turn on the work settles once."""
     def _wrapped():
+        token = getattr(work, "limit_token", None)
+        mark = getattr(work, "ai_mark", None)
+        settled = False
+
+        def _once(sent, ok):
+            nonlocal settled
+            if settled:
+                return
+            settled = True
+            if token:
+                _settle_ai(token, bool(sent), bool(ok))
+
         try:
             work()
+            if mark is not None:
+                if mark.get("refused") or not mark.get("sent"):
+                    _once(False, False)
+                else:
+                    _once(True, True)
+        except Exception:
+            sent = bool(mark and mark.get("sent"))
+            _once(sent, False)
+            job_id = mark.get("job_id") if isinstance(mark, dict) else None
+            if job_id:
+                _remember_job(job_id, {
+                    "status": "error",
+                    "ts": time.time(),
+                    "error": "AI check failed.",
+                })
         finally:
             _release_ai()
+
     threading.Thread(target=_wrapped, daemon=True).start()
 
 def _finish_ai(token, work):
     token["handed"] = True
+    work.limit_token = token
+    if getattr(work, "ai_mark", None) is None:
+        work.ai_mark = {"sent": False, "refused": False, "job_id": None}
     _start_ai(work)
 
 def _abandon_ai(token):
@@ -1269,13 +1323,12 @@ class Handler(BaseHTTPRequestHandler):
             _remember_job(job_id, {"status": "pending", "ts": time.time()})
 
             def _run():
-                try:
-                    answer = run_inference(question)
-                    _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer})
-                except Exception as e:
-                    _settle_ai(_limit_token, True, False)
-                    _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
+                if not _ai_ready(_run):
+                    return
+                answer = run_inference(question)
+                _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer})
 
+            _arm_ai(_run, job_id)
             _finish_ai(token, _run)
             self._send_json({"ok": True, "jobId": job_id, "remaining": remaining})
         finally:
@@ -1549,16 +1602,14 @@ class Handler(BaseHTTPRequestHandler):
 
     Be direct. Protect the user from loss."""
 
-                try:
-                    answer = run_inference(prompt)
-                    # Append explorer links so the UI can still surface them if model omits
-                    if _es_link not in answer:
-                        answer = answer.rstrip() + f"\n\nReview on Etherscan: {_es_link}"
-                    _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "contract"})
-                except Exception as e:
-                    _settle_ai(_limit_token, True, False)
-                    _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
+                if not _ai_ready(_run):
+                    return
+                answer = run_inference(prompt)
+                if _es_link not in answer:
+                    answer = answer.rstrip() + f"\n\nReview on Etherscan: {_es_link}"
+                _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "contract"})
 
+            _arm_ai(_run, job_id)
             _finish_ai(token, _run)
         finally:
             if token is not None and not token.get("handed"):
@@ -1631,13 +1682,12 @@ class Handler(BaseHTTPRequestHandler):
             _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "url", "url": url})
 
             def _run():
-                try:
-                    answer = run_inference(prompt)
-                    _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "url"})
-                except Exception as e:
-                    _settle_ai(_limit_token, True, False)
-                    _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
+                if not _ai_ready(_run):
+                    return
+                answer = run_inference(prompt)
+                _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "url"})
 
+            _arm_ai(_run, job_id)
             _finish_ai(token, _run)
             self._send_json({"ok": True, "quick": False, "jobId": job_id, "remaining": remaining})
         finally:
@@ -2069,13 +2119,12 @@ class Handler(BaseHTTPRequestHandler):
     [2-3 sentences citing the specific numbers from the data above]
     What to watch for: [one practical note for someone interacting with this address]"""
 
-                try:
-                    answer = run_inference(prompt)
-                    _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "bot"})
-                except Exception as e:
-                    _settle_ai(_limit_token, True, False)
-                    _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
+                if not _ai_ready(_run):
+                    return
+                answer = run_inference(prompt)
+                _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "bot"})
 
+            _arm_ai(_run, job_id)
             _finish_ai(token, _run)
         finally:
             if token is not None and not token.get("handed"):
@@ -2365,23 +2414,22 @@ class Handler(BaseHTTPRequestHandler):
             })
 
             def _run():
-                try:
-                    answer = run_inference(prompt)
-                    _remember_job(job_id, {
-                        "status": "done", "ts": time.time(),
-                        "answer": answer,
-                        "type": "airdrop_scan",
-                        "flagged": flagged[:10],
-                        "clean": len(clean),
-                        "total": len(all_tokens),
-                        "ethCount": eth_n,
-                        "lightchainCount": lc_n,
-                        "message": _summary_msg(True),
-                    })
-                except Exception as e:
-                    _settle_ai(_limit_token, True, False)
-                    _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
+                if not _ai_ready(_run):
+                    return
+                answer = run_inference(prompt)
+                _remember_job(job_id, {
+                    "status": "done", "ts": time.time(),
+                    "answer": answer,
+                    "type": "airdrop_scan",
+                    "flagged": flagged[:10],
+                    "clean": len(clean),
+                    "total": len(all_tokens),
+                    "ethCount": eth_n,
+                    "lightchainCount": lc_n,
+                    "message": _summary_msg(True),
+                })
 
+            _arm_ai(_run, job_id)
             _finish_ai(token, _run)
             self._send_json({
                 "ok": True,

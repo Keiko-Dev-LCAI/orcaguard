@@ -3,11 +3,16 @@ import importlib.util
 import os
 import shutil
 import stat
+import sys
 import tempfile
 import threading
 import unittest
 from datetime import datetime
 from zoneinfo import ZoneInfo
+
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
 from free_limit import MSG_APP, MSG_FAILS, MSG_STORE, MSG_VISITOR, FreeLimit
 

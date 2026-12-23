@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -16,6 +17,10 @@ os.environ.pop("ETHERSCAN_API_KEY", None)
 for _name in list(os.environ):
     if _name.startswith("RAILWAY_"):
         os.environ.pop(_name, None)
+
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
 _SPEC = importlib.util.spec_from_file_location(
     "orcaguard_slots",
@@ -69,6 +74,61 @@ class AiSlotTests(unittest.TestCase):
                 break
             time.sleep(0.01)
         self.assertEqual(og._ai_active, 0)
+
+    def test_a_turn_settles_once(self):
+        seen = []
+        real = og._settle_ai
+        og._settle_ai = lambda token, sent, ok: seen.append((bool(sent), bool(ok)))
+
+        def wait():
+            for _ in range(50):
+                if seen:
+                    return
+                time.sleep(0.01)
+
+        try:
+            def before():
+                raise RuntimeError("lookup")
+            before.limit_token = {"visitor": "t", "day": "d"}
+            before.ai_mark = {"sent": False, "refused": False, "job_id": None}
+            og._start_ai(before)
+            wait()
+            self.assertEqual(seen, [(False, False)])
+
+            seen.clear()
+            def refused():
+                refused.ai_mark["refused"] = True
+            refused.limit_token = {"visitor": "t", "day": "d"}
+            refused.ai_mark = {"sent": False, "refused": False, "job_id": None}
+            og._start_ai(refused)
+            wait()
+            self.assertEqual(seen, [(False, False)])
+
+            seen.clear()
+            def after():
+                after.ai_mark["sent"] = True
+                raise RuntimeError("ai")
+            after.limit_token = {"visitor": "t", "day": "d"}
+            after.ai_mark = {"sent": False, "refused": False, "job_id": None}
+            og._start_ai(after)
+            wait()
+            self.assertEqual(seen, [(True, False)])
+
+            seen.clear()
+            def done_job():
+                done_job.ai_mark["sent"] = True
+            done_job.limit_token = {"visitor": "t", "day": "d"}
+            done_job.ai_mark = {"sent": False, "refused": False, "job_id": None}
+            og._start_ai(done_job)
+            wait()
+            time.sleep(0.05)
+            self.assertEqual(seen, [(True, True)])
+        finally:
+            og._settle_ai = real
+
+    def test_one_limiter_at_start(self):
+        self.assertIs(og._free_limit(), og._free)
+        self.assertIs(og._free_limit(), og._free_limit())
 
     def test_website_address_limit(self):
         fake = _Fake()

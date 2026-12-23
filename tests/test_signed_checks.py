@@ -1,6 +1,7 @@
 """Signed safety checks are remembered by the wallet and the message."""
 import importlib.util
 import os
+import sys
 import tempfile
 import time
 import unittest
@@ -9,6 +10,10 @@ _TMP = tempfile.mkdtemp(prefix="app3-orcaguard-")
 os.environ["DATA_DIR"] = _TMP
 os.environ.pop("ETHERSCAN_API_KEY", None)
 os.environ.pop("LIGHTCHAIN_PRIVATE_KEY", None)
+
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
 _SPEC = importlib.util.spec_from_file_location(
     "orcaguard_server",
