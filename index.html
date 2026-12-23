@@ -1552,7 +1552,7 @@ async function checkContract() {
       const liveLinks = [d.etherscanUrl, d.lightscanUrl].filter(Boolean);
       showResult('contractResult', 'pending', t('msg_analyzing_ai'), liveLinks.length ? liveLinks : null);
       pollJob(d.jobId,
-        answer => showResult('contractResult', guessVerdict(answer), answer, liveLinks),
+        answer => showChecked('contractResult', answer, liveLinks, 'check'),
         err => showGuardNote(box, { title: '', text: pollFailText(err), connect: false })
       );
     } else {
@@ -1598,7 +1598,7 @@ async function checkURL() {
     } else if (d.jobId) {
       showResult('urlResult', 'pending', t('msg_analyzing_ai'), null);
       pollJob(d.jobId,
-        answer => showResult('urlResult', guessVerdict(answer), answer, []),
+        answer => showChecked('urlResult', answer, [], 'check'),
         err => showGuardNote(box, { title: '', text: pollFailText(err), connect: false })
       );
     } else {
@@ -1671,7 +1671,7 @@ async function checkBot() {
       const esUrl = d.etherscanUrl || '';
       showResult('botResult', 'pending', t('msg_bot_checking_ai'), null);
       pollJob(d.jobId,
-        answer => showResult('botResult', guessVerdict(answer), answer, esUrl ? [esUrl] : []),
+        answer => showChecked('botResult', answer, esUrl ? [esUrl] : [], 'bot'),
         err => showGuardNote(box, { title: '', text: pollFailText(err), connect: false })
       );
       return;
@@ -1750,12 +1750,59 @@ async function finishAsk(q, loading) {
   }
 }
 
-function guessVerdict(text) {
-  const txt = text.toLowerCase();
-  if (txt.includes('🔴') || txt.includes('danger') || txt.includes('scam') || txt.includes('do not') || txt.includes('avoid')) return 'danger';
-  if (txt.includes('🟡') || txt.includes('caution') || txt.includes('suspicious') || txt.includes('careful')) return 'caution';
-  if (txt.includes('🟢') || txt.includes('safe') || txt.includes('official') || txt.includes('verified') || txt.includes('legitimate')) return 'safe';
+function readVerdict(text, kind) {
+  var labels = kind === 'bot'
+    ? ['LIKELY BOT', 'LIKELY HUMAN', 'UNCLEAR', 'BOT', 'HUMAN']
+    : ['SAFE', 'CAUTION', 'DANGER'];
+  var lines = String(text == null ? '' : text).replace(/\r\n/g, '\n').split('\n');
+  for (var i = 0; i < lines.length; i++) {
+    var match = /^(?:\d+\.\s*)?VERDICT:\s*(.*)$/i.exec(lines[i].trim());
+    if (!match) continue;
+    var rest = match[1].replace(/[^A-Za-z ]/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+    for (var j = 0; j < labels.length; j++) {
+      var label = labels[j];
+      if (rest === label || rest.indexOf(label + ' ') === 0) return { label: label, clear: true };
+    }
+    return { label: '', clear: false };
+  }
+  return { label: '', clear: false };
+}
+
+function verdictMark(text, kind) {
+  var read = readVerdict(text, kind);
+  if (!read.clear) return { mark: 'CAUTION', note: 'No clear verdict came.', clear: false };
+  return { mark: read.label, note: '', clear: true };
+}
+
+function verdictTone(mark, kind) {
+  if (kind === 'bot') {
+    if (mark === 'BOT' || mark === 'LIKELY BOT') return 'danger';
+    if (mark === 'HUMAN' || mark === 'LIKELY HUMAN') return 'safe';
+    return 'caution';
+  }
+  if (mark === 'SAFE') return 'safe';
+  if (mark === 'DANGER') return 'danger';
   return 'caution';
+}
+
+function showChecked(boxId, answer, links, kind) {
+  var read = verdictMark(answer, kind);
+  showResult(boxId, verdictTone(read.mark, kind), answer, links);
+  var box = document.getElementById(boxId);
+  if (!box) return;
+  var badge = box.querySelector('.verdict-badge');
+  if (badge && read.clear && kind === 'bot') badge.textContent = read.mark;
+  if (!read.clear) {
+    var note = document.createElement('p');
+    note.className = 'verdict-unclear';
+    note.textContent = read.note;
+    var text = box.querySelector('.result-text');
+    if (text) box.insertBefore(note, text);
+  }
+}
+
+function guessVerdict(text) {
+  return verdictTone(verdictMark(text, 'check').mark, 'check');
 }
 
 // ── Wallet Audit ────────────────────────────────────────────────────────
@@ -2146,7 +2193,21 @@ function _renderAllTokensList(tokens) {
 function paintScan(out, aiText, data) {
   out.innerHTML = _renderScanResult(aiText, data);
   var slot = out.querySelector('.ai-answer-slot');
-  if (slot) fillAnswer(slot, aiText || '');
+  if (!slot) return;
+  if (aiText) {
+    var read = verdictMark(aiText, 'check');
+    var badge = document.createElement('div');
+    badge.className = 'verdict-badge';
+    badge.textContent = read.clear ? read.mark : 'CAUTION';
+    slot.parentNode.insertBefore(badge, slot);
+    if (!read.clear) {
+      var note = document.createElement('p');
+      note.className = 'verdict-unclear';
+      note.textContent = read.note;
+      slot.parentNode.insertBefore(note, slot);
+    }
+  }
+  fillAnswer(slot, aiText || '');
 }
 
 function _renderScanResult(aiText, data) {
