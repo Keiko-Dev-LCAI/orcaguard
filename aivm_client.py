@@ -187,8 +187,10 @@ def choose_model(models, primary_name, fallback_name, draw):
     """Draw the second model only when the first opened no job.
 
     draw(model) returns (body, req_id). A RuntimeError whose text starts with
-    "no worker is running" means no job was opened. Any other error stops.
-    A name that is not listed opened no job either.
+    "no worker is running" means the gateway said no worker, and the next model
+    is tried once. NotOpened is any other failure before submit: the next model
+    is tried, and the whole opening is started over. A name that is not listed
+    opened no job either.
     """
     def listed(name):
         want = (name or "").strip()
@@ -219,7 +221,10 @@ def choose_model(models, primary_name, fallback_name, draw):
             return cand, body, req_id
         except RuntimeError as exc:
             last_err = exc
-            if index + 1 < len(order) and str(exc).startswith("no worker is running"):
+            more = index + 1 < len(order)
+            if more and (
+                str(exc).startswith("no worker is running") or isinstance(exc, NotOpened)
+            ):
                 continue
             raise
     raise last_err or RuntimeError("No models available from AIVM gateway")
@@ -377,10 +382,24 @@ _aivm_step = {"draw": threading.Lock(), "session": threading.Lock(), "submit": t
 AIVM_OPEN_TRIES = 3
 AIVM_BUSY_WAITS = (2, 3, 5, 8, 12, 15)
 _BUSY_AI = "busy, try again"
+_NO_JOB = "The AI network is busy. Nothing was used up. Try again in a minute."
 
 
 class NotOpened(RuntimeError):
     """The job never reached a worker, so nothing was charged and it is safe to start over."""
+
+
+def _gateway_says_no_worker(text):
+    """Only the gateway's own no-worker answer. A timeout or an HTTP 500 is not it.
+
+    The public SDK says a sortition draw fails by timing out when no worker is
+    running that model. That timeout has no HTTP status, so it is a cut line.
+    The OpenAPI for POST /api/sessions/sortition/request documents only HTTP 200.
+    The check harness answers HTTP 503 with the message "no eligible workers for
+    model". The Developer API's other route uses the code no_worker_available.
+    """
+    low = str(text or "").lower()
+    return "no eligible workers" in low or "no_worker_available" in low
 
 
 class AIVMClient:
@@ -686,21 +705,33 @@ class AIVMClient:
             f"(balance={prepaid}, delegateAuthorized={authorized})"
         )
 
+    def _log_not_opened(self, step, exc):
+        """Step and HTTP status only. Addresses stay out of the log."""
+        match = re.search(r"HTTP (\d+)", str(exc or ""))
+        status = match.group(1) if match else "none"
+        print("  [AIVM] %s not opened, status %s" % (step, status), flush=True)
+
     def _draw_worker(self, model):
-        """Draw a live worker. A timeout here means no job was opened."""
+        """Draw a live worker. Only a real no-worker answer uses that name."""
         try:
             draw = self._api_json(
                 "POST", "/api/sessions/sortition/request",
                 json_body={"modelId": model["id"]},
                 timeout=AIVM_DRAW_TIMEOUT + 15,
             )
+        except RuntimeError as exc:
+            if _gateway_says_no_worker(str(exc)):
+                raise RuntimeError(
+                    "no worker is running %s at the moment" % model.get("name")) from exc
+            self._log_not_opened("draw", exc)
+            raise NotOpened("draw") from exc
         except Exception as exc:
-            raise RuntimeError(
-                "no worker is running %s at the moment" % model.get("name")) from exc
+            self._log_not_opened("draw", exc)
+            raise NotOpened("draw") from exc
         req_id = draw.get("reqId") or draw.get("requestId")
         if not req_id:
-            raise RuntimeError(
-                "no worker is running %s at the moment" % model.get("name"))
+            self._log_not_opened("draw", "no request id")
+            raise NotOpened("draw")
         return draw, req_id
 
     def run_inference(self, prompt, timeout_secs=360, model_name=None, fallback_name=None, meter=True):
@@ -732,9 +763,13 @@ class AIVMClient:
                     if "submitter_busy" in text and not left:
                         raise RuntimeError(_BUSY_AI) from exc
                     if not left:
-                        raise
-                    print(f"  [AIVM] job not opened, starting over: {exc}", flush=True)
+                        raise RuntimeError(_NO_JOB) from exc
+                    print("  [AIVM] job not opened, starting over", flush=True)
                     self._wait_or_busy(1)
+                except RuntimeError as exc:
+                    if str(exc).startswith("no worker is running"):
+                        raise RuntimeError(_NO_JOB) from exc
+                    raise
                 finally:
                     seen.metered = None
                     self._settle()
@@ -842,6 +877,7 @@ class AIVMClient:
         print(f"  [AIVM] worker: {self.last_worker} reqId={str(req_id)[:12]}…", flush=True)
 
         ws = None
+        open_step = ["session"]
         try:
             session_key = secrets.token_bytes(32)
             enc_worker = _ecdh_wrap(session_key, _decode_pubkey(draw["workerEncryptionKey"]))
@@ -862,6 +898,7 @@ class AIVMClient:
             print(f"  [AIVM] sessionId: {session_id} "
                   f"tx={str(opened.get('txHash') or '')[:14]}", flush=True)
 
+            open_step[0] = "token"
             relay_token = None
             for _ in range(30):
                 r = req.get(
@@ -928,6 +965,7 @@ class AIVMClient:
                 raise RuntimeError(f"WebSocket failed: {ws_err[0]}")
             print("  [AIVM] relay connected", flush=True)
 
+            open_step[0] = "blob"
             cipher = _aes_encrypt(session_key, prompt.encode("utf-8"))
             blob_body = self._api_json(
                 "POST", "/api/blobs",
@@ -942,12 +980,13 @@ class AIVMClient:
                 raise RuntimeError("No blob hash returned from gateway")
             blob_hash = blob_hashes[0]
         except Exception as exc:
+            self._log_not_opened(open_step[0], exc)
             if ws is not None:
                 try:
                     ws.close()
                 except Exception:
                     pass
-            raise NotOpened(str(exc)) from exc
+            raise NotOpened(open_step[0]) from exc
 
         try:
             with self._gateway_step("submit"):

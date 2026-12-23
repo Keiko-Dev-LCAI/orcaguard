@@ -140,7 +140,7 @@ def _one_list(prompt, kind):
 
 def _expect(prompt, needle, label, allow_repeat=False):
     outside, marked = _outside_and_marked(prompt)
-    if "WHERE LCAI IS NOT LISTED" not in outside:
+    if "HONEYPOT CONTRACTS" not in outside:
         raise SystemExit("%s missing the safety rules" % label)
     if "Answer in Spanish" not in outside:
         raise SystemExit("%s language" % label)
@@ -187,7 +187,7 @@ try:
     outside, marked = _outside_and_marked(air)
     if "Answer in English" not in outside:
         raise SystemExit("airdrop language")
-    if "WHERE LCAI IS NOT LISTED" not in outside:
+    if "HONEYPOT CONTRACTS" not in outside:
         raise SystemExit("airdrop rules")
     if ATTACK not in marked or ATTACK in outside:
         raise SystemExit("airdrop text")

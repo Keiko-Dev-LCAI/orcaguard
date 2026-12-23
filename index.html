@@ -1530,6 +1530,10 @@ function showGuardNote(el, info, retry) {
 function pollFailText(err) {
   if (err && err === t('msg_poll_timeout')) return t('ai_slow');
   if (err && String(err).indexOf('busy, try again') === 0) return String(err);
+  if (err && String(err).indexOf('The AI network is busy.') === 0) return String(err);
+  if (err && String(err).indexOf('no worker is running') === 0) {
+    return 'The AI network is busy. Nothing was used up. Try again in a minute.';
+  }
   return t('ai_unfinished');
 }
 
