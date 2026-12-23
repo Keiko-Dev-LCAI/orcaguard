@@ -44,6 +44,10 @@
 
   .lang-section { padding: 14px 22px 18px; border-top: 1px solid var(--border); flex-shrink: 0; }
   .mobile-lang-bar { display: none; padding: 12px 0 16px; margin-bottom: 8px; border-bottom: 1px solid var(--border); }
+  .mobile-brand-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .mobile-app-name { font-size: 28px; font-weight: 800; color: var(--cyan); line-height: 1.1; }
+  .lang-toggle { background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 16px; font-family: inherit; cursor: pointer; }
+  .lang-grid[hidden] { display: none; }
   .lang-section-title { font-size: 18px; font-weight: 700; color: var(--text); margin-bottom: 4px; }
   .lang-section-sub { font-size: 14px; color: var(--muted); margin-bottom: 10px; line-height: 1.45; }
   .lang-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -137,14 +141,17 @@
     position: fixed; bottom: 0; left: 0; right: 0;
     background: rgba(8,12,22,0.98);
     border-top: 1px solid rgba(255,255,255,0.1);
-    overflow-x: auto; overflow-y: hidden;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
+    overflow: hidden;
     z-index: 200;
     backdrop-filter: blur(12px);
   }
   .mobile-nav::-webkit-scrollbar { display: none; }
-  .mobile-nav-inner { display: flex; min-width: max-content; }
+  .mobile-nav-inner::-webkit-scrollbar { display: none; }
+  .mobile-nav-inner { display: flex; flex: 1; min-width: 0; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .mobile-nav-more { flex: 0 0 auto; border: none; border-left: 1px solid rgba(255,255,255,0.12); background: rgba(8,12,22,0.98); color: var(--cyan); font-weight: 800; font-size: 18px; font-family: inherit; padding: 10px 16px; cursor: pointer; }
+  .mobile-more-panel { display: none; position: fixed; left: 0; right: 0; bottom: 72px; background: rgba(8,12,22,0.98); border-top: 1px solid rgba(255,255,255,0.1); z-index: 201; padding: 12px; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .mobile-more-panel.open { display: grid; }
+  .mobile-more-item { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 12px 10px; font-size: 16px; font-family: inherit; font-weight: 700; cursor: pointer; text-align: left; }
   .mobile-nav-btn {
     display: flex; flex-direction: column; align-items: center; gap: 4px;
     padding: 10px 16px 12px;
@@ -165,7 +172,7 @@
     /* Layout */
     .sidebar { display: none; }
     .mobile-lang-bar { display: block; }
-    .mobile-nav { display: block; }
+    .mobile-nav { display: flex; align-items: stretch; }
     .layout { height: auto; min-height: 100vh; overflow: visible; }
     .main { padding: 16px 14px 100px; max-width: 100%; overflow-x: hidden; overflow-y: visible; height: auto; }
 
@@ -282,9 +289,11 @@
 
   <div class="main">
     <div class="mobile-lang-bar">
-      <div class="lang-section-title" id="mobileLangTitle">Language</div>
-      <div class="lang-section-sub" id="mobileLangSub">Change the whole app — navigation, guides, and buttons.</div>
-      <div class="lang-grid" id="mobileLangGrid"></div>
+      <div class="mobile-brand-row">
+        <div class="mobile-app-name">OrcaGuard</div>
+        <button type="button" class="lang-toggle" id="mobileLangBtn" aria-expanded="false">Language</button>
+      </div>
+      <div class="lang-grid" id="mobileLangGrid" hidden></div>
     </div>
 
     <!-- HOME -->
@@ -349,7 +358,7 @@
         <div class="section-card" onclick="showPage('ask')">
           <div class="section-card-icon">🤖</div>
           <div class="section-card-title" id="cardAskT">Ask OrcaGuard</div>
-          <div class="section-card-desc" id="cardAskD">Describe any situation and get a plain-English safety verdict powered by Lightchain AIVM.</div>
+          <div class="section-card-desc" id="cardAskD">Describe any situation and get a plain-English safety answer.</div>
         </div>
       </div>
 
@@ -370,7 +379,7 @@
       <div class="page-sub" id="contractSub">Paste any token contract address before you buy, approve, or interact with it. OrcaGuard checks known lists, live explorer data when possible, and AI analysis — then gives a plain-English SAFE / CAUTION / DANGER verdict.</div>
 
       <div class="check-box" data-ai>
-        <div class="ai-wallet-note" data-ai-note>A free wallet signature is needed before this check.</div>
+        <div class="ai-wallet-note" data-ai-note>OrcaGuard is free. You never pay and never need a wallet to use it.</div>
         <div class="check-label" id="contractLabel">Token or Contract Address</div>
         <div class="input-row">
           <input class="check-input" id="contractInput" data-hint="contractHint" data-result="contractResult" placeholder="0x9cA8530CA349c966Fe9ef903Df17a75B8A778927" />
@@ -407,7 +416,7 @@
       <div class="page-sub" id="urlSub">Before connecting your wallet to any website, paste the URL here first. One wrong click on a phishing site can drain your entire wallet in seconds.</div>
 
       <div class="check-box" data-ai>
-        <div class="ai-wallet-note" data-ai-note>A free wallet signature is needed before this check.</div>
+        <div class="ai-wallet-note" data-ai-note>OrcaGuard is free. You never pay and never need a wallet to use it.</div>
         <div class="check-label" id="urlLabel">Website URL</div>
         <div class="input-row">
           <input class="check-input" id="urlInput" data-hint="urlHint" data-result="urlResult" placeholder="https://app.uniswap.org" />
@@ -463,7 +472,7 @@
       </div>
 
       <div class="check-box" style="margin-top:24px" data-ai>
-        <div class="ai-wallet-note" data-ai-note>A free wallet signature is needed before this check.</div>
+        <div class="ai-wallet-note" data-ai-note>OrcaGuard is free. You never pay and never need a wallet to use it.</div>
         <div class="check-label" id="walletBotLabel">🤖 Trading Bot Detector</div>
         <div style="font-size:18px;color:var(--muted);margin-bottom:12px;line-height:1.6" id="walletBotDesc">Paste any wallet address to check if it looks like a trading bot. OrcaGuard will check on-chain activity on both Ethereum and Lightchain, then give you a plain-English verdict.</div>
         <div class="input-row">
@@ -673,6 +682,7 @@
     <div class="page" id="page-tips">
       <div class="page-title" id="tipsTitle">💡 Tips &amp; Help</div>
       <div class="page-sub" id="tipsSub">Stuck connecting your wallet? Confused by gas fees? These are the most common problems crypto holders run into — and how to fix them.</div>
+      <p id="freeLineTips" style="font-size:18px;color:var(--text);margin:0 0 16px">OrcaGuard is free. You never pay and never need a wallet to use it.</p>
 
       <!-- WALLET CONNECTION -->
       <div class="info-card" style="border-color:rgba(0,212,255,0.2)">
@@ -878,7 +888,7 @@
     <div class="page" id="page-ask">
       <div class="page-title" id="askTitle">🤖 Ask OrcaGuard</div>
       <div class="page-sub" id="askSub">Not sure if something is safe? Describe it here and ask. The answer is in plain words.</div>
-      <div class="ai-wallet-note" id="askPowered" data-ai-note>A free wallet signature is needed before this check.</div>
+      <div class="ai-wallet-note" id="askPowered" data-ai-note>OrcaGuard is free. You never pay and never need a wallet to use it.</div>
 
       <div class="ai-panel">
         <div class="ai-messages" id="aiMessages">
@@ -910,14 +920,13 @@ I'll give you a straight answer in plain English. 🛡️</div>
 </div>
 <!-- X HANDLE -->
 <div style="text-align:center;padding:6px 16px 12px;font-size:13px;opacity:0.65;"><a href="https://x.com/KeikoDevLCAI" target="_blank" rel="noopener" style="color:#9b7fe8;text-decoration:none;font-weight:600;">𝕏 @KeikoDevLCAI</a></div>
-<div style="text-align:center;padding:4px 16px 12px;font-size:13px;opacity:0.75;"><a href="https://bridge.lightchain.ai/" target="_blank" rel="noopener" style="color:#7ec8e3;text-decoration:none;font-weight:600;">Get LCAI ↗</a></div>
 <!-- dev contact footer -->
 <div style="text-align:center;padding:8px 16px 16px;font-size:18px;opacity:0.5;"><span id="footerContact">Questions or ideas? </span><a href="https://orcamail.ai" target="_blank" rel="noopener" style="color:#6c47ff;font-weight:600;text-decoration:none;"><span id="footerContactLink">Contact Developer via OrcaMail &#x1F42C;</span></a></div>
 
   </div>
 </div>
 
-<script src="i18n-ui.js?v=20261222-4"></script>
+<script src="i18n-ui.js?v=20261222-6"></script>
 <script>
 const BACKEND_URL = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
   ? 'http://localhost:8186'
@@ -1055,6 +1064,8 @@ window.addEventListener('appinstalled', () => {
 
 // ── Navigation ─────────────────────────────────────────────────────────
 function showPage(id) {
+  const morePanel = document.getElementById('mobileMorePanel');
+  if (morePanel) morePanel.classList.remove('open');
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   document.querySelectorAll('.mobile-nav-btn').forEach(n => n.classList.remove('active'));
@@ -1209,8 +1220,7 @@ function syncSwitchTip() {
 
 // ── Poll job ──────────────────────────────────────────────────────────
 function guardJobUrl(jobId) {
-  const wallet = window._guardWallet || '';
-  return BACKEND_URL + '/api/job?id=' + encodeURIComponent(jobId) + '&wallet=' + encodeURIComponent(wallet);
+  return BACKEND_URL + '/api/job?id=' + encodeURIComponent(jobId);
 }
 
 async function pollJob(jobId, onDone, onError, maxWait = 360000) {
@@ -1302,43 +1312,28 @@ async function signGuard(action, extra) {
   return { wallet: wallet, auth_message: message, signature: signature };
 }
 
-async function postGuard(path, payload, action, extraText) {
-  async function once(body) {
-    try {
-      const r = await fetch(BACKEND_URL + path, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(body)
-      });
-      const d = await r.json().catch(function () { return {}; });
-      return { status: r.status, body: d, signed: !!body.signature };
-    } catch (e) {
-      return { status: 0, body: {}, signed: false };
-    }
-  }
-  let res = await once(payload);
-  if (!(res.status === 401 || (res.body && res.body.authRequired))) return res;
-  if (!connectedProvider()) return Object.assign(res, { needWallet: true });
+async function postGuard(path, payload) {
   try {
-    const auth = await signGuard(action, await sha256Hex(extraText));
-    res = await once(Object.assign({}, payload, auth));
+    const r = await fetch(BACKEND_URL + path, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload)
+    });
+    const d = await r.json().catch(function () { return {}; });
+    return { status: r.status, body: d, signed: false };
   } catch (e) {
-    if (e && e.code === 'NEED_WALLET') return { status: 401, body: {}, needWallet: true, signed: false };
-    if (e && e.code === 4001) return { status: 401, body: {}, declined: true, signed: false };
-    throw e;
+    return { status: 0, body: {}, signed: false };
   }
-  return res;
 }
 
 function guardKind(res) {
   const status = res.status;
   const d = res.body || {};
-  if (res.declined) return 'declined';
-  if ((status === 401 || d.authRequired) && !res.signed) return 'need';
-  if (status === 401 || d.authRequired) return 'plain';
   if (status === 429 || d.limitReached) return 'limit';
-  if (status === 503 || d.error === 'busy, try again') return 'busy';
+  if (d.error === 'busy, try again') return 'busy';
+  if (status === 503 && d.error) return 'plain';
   if (status === 0 || status >= 500) return 'down';
+  if (status === 401 || d.authRequired) return 'plain';
   return 'data';
 }
 
@@ -1350,7 +1345,7 @@ function explainGuard(res) {
   if (kind === 'busy') return { title: '', text: t('ai_busy'), connect: false };
   if (kind === 'limit') return { title: '', text: d.error || d.message || t('ai_limit'), connect: false };
   if (kind === 'down') return { title: '', text: t('ai_down'), connect: false };
-  if (kind === 'plain') return { title: '', text: d.error || d.message || t('ai_need_signature'), connect: false };
+  if (kind === 'plain') return { title: t('ai_not_checked'), text: d.error || d.message || t('ai_unfinished'), connect: false };
   return null;
 }
 
@@ -2107,10 +2102,26 @@ function buildLanguageGrid(gridId, onSelect) {
     grid.appendChild(b);
   });
 }
+function toggleMobileMore() {
+  const panel = document.getElementById('mobileMorePanel');
+  if (panel) panel.classList.toggle('open');
+}
 function initLanguagePickers() {
   const onPick = () => applyI18n();
   buildLanguageGrid('langGrid', onPick);
   buildLanguageGrid('mobileLangGrid', onPick);
+  const langBtn = document.getElementById('mobileLangBtn');
+  if (langBtn) {
+    langBtn.onclick = function () {
+      const grid = document.getElementById('mobileLangGrid');
+      const open = grid.hasAttribute('hidden');
+      if (open) grid.removeAttribute('hidden');
+      else grid.setAttribute('hidden', '');
+      langBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+  }
+  const moreBtn = document.getElementById('mobileMore');
+  if (moreBtn) moreBtn.onclick = toggleMobileMore;
 }
 initLanguagePickers();
 
@@ -2130,7 +2141,20 @@ showPage('home');
     <button class="mobile-nav-btn" onclick="showPage('tips')" data-page="tips"><span class="mnav-icon">💡</span><span id="mnavTips">Tips</span></button>
     <button class="mobile-nav-btn" onclick="showPage('ask')" data-page="ask"><span class="mnav-icon">🤖</span><span id="mnavAsk">Ask AI</span></button>
   </div>
+  <button type="button" class="mobile-nav-more" id="mobileMore" onclick="toggleMobileMore()">More</button>
 </nav>
+<div class="mobile-more-panel" id="mobileMorePanel">
+  <button type="button" class="mobile-more-item" onclick="showPage('home')">Home</button>
+  <button type="button" class="mobile-more-item" onclick="showPage('contract')">Check a Contract</button>
+  <button type="button" class="mobile-more-item" onclick="showPage('url')">Check a Website</button>
+  <button type="button" class="mobile-more-item" onclick="showPage('wallet')">Verify a Wallet</button>
+  <button type="button" class="mobile-more-item" onclick="showPage('audit')">Wallet Audit</button>
+  <button type="button" class="mobile-more-item" onclick="showPage('breach')">Breach Check</button>
+  <button type="button" class="mobile-more-item" onclick="showPage('buylcai')">Buy &amp; Bridge LCAI</button>
+  <button type="button" class="mobile-more-item" onclick="showPage('scams')">Common Scams</button>
+  <button type="button" class="mobile-more-item" onclick="showPage('tips')">Tips &amp; Help</button>
+  <button type="button" class="mobile-more-item" onclick="showPage('ask')">Ask OrcaGuard</button>
+</div>
 
 <div id="orca-terms-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.75);z-index:9999;align-items:center;justify-content:center;padding:16px;" onclick="if(event.target===this)document.getElementById('orca-terms-overlay').style.display='none'">
   <div style="background:#0d1b2a;border-radius:16px;max-width:600px;width:100%;max-height:88vh;display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(0,212,255,0.2);">
@@ -2139,6 +2163,7 @@ showPage('home');
       <button onclick="document.getElementById('orca-terms-overlay').style.display='none'" style="background:#1a2e3f;border:none;color:#8fa8c0;width:32px;height:32px;border-radius:8px;cursor:pointer;font-size:18px;line-height:1;">✕</button>
     </div>
     <div style="overflow-y:auto;padding:20px 22px;font-size:18px;color:#8fa8c0;line-height:1.75;display:flex;flex-direction:column;gap:14px;">
+      <p id="freeLineTerms" style="font-size:18px;color:#e0eaf5;margin:0">OrcaGuard is free. You never pay and never need a wallet to use it.</p>
       <p style="font-size:18px;color:#4a6080;" id="termsUpdated">Last updated: December 2026 &nbsp;·&nbsp; OrcaGuard — Built on Lightchain</p>
 
       <div><div style="font-size:18px;font-weight:700;color:#e0eaf5;margin-bottom:5px;" id="termsS1Title">1. What OrcaGuard Is</div>
@@ -2162,7 +2187,7 @@ showPage('home');
       <div style="height:1px;background:rgba(255,255,255,0.07);"></div>
 
       <div><div style="font-size:18px;font-weight:700;color:#e0eaf5;margin-bottom:5px;" id="termsS6Title">6. Service May Change or Stop</div>
-      <p id="termsS6Body">OrcaGuard may be modified, suspended, or permanently discontinued at any time without notice. AI features depend on the availability of the Lightchain AIVM network, which is outside the operator's control.</p></div>
+      <p id="termsS6Body">OrcaGuard may be modified, suspended, or permanently discontinued at any time without notice. Answers can stop when the network is busy or offline. That is outside the operator's control.</p></div>
     </div>
     <div style="padding:14px 22px;border-top:1px solid rgba(255,255,255,0.08);flex-shrink:0;">
       <button onclick="document.getElementById('orca-terms-overlay').style.display='none'" id="termsCloseBtn" style="width:100%;padding:13px;background:#00d4ff;color:#0a0f1a;border:none;border-radius:10px;font-size:18px;font-weight:700;cursor:pointer;">Close</button>

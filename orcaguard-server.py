@@ -990,20 +990,37 @@ def _auth_caller(data, action, extra):
         return None, (401, "A wallet signature is required.")
     return wallet, None
 
-def _gate_spend(handler, data, action, extra):
-    """Auth, then the shared free quota. Sends the error response itself."""
-    wallet, err = _auth_caller(data, action, extra)
-    if err:
-        handler._send_json({"ok": False, "authRequired": True, "error": err[1]}, err[0])
-        return None
-    allowed, remaining = _allow_ai(_get_client_ip(handler), wallet)
-    if not allowed:
+_free = None
+
+def _free_limit():
+    global _free
+    if _free is None:
+        from free_limit import FreeLimit
+        _free = FreeLimit(_data_dir())
+    return _free
+
+def _reserve_answer(handler):
+    """One free answer for this visitor. No wallet and no payment."""
+    return _free_limit().reserve(_get_client_ip(handler))
+
+def _settle_ai(limit_token, sent, ok):
+    if not limit_token:
+        return
+    _free_limit().finish(limit_token, bool(sent), bool(ok))
+
+def _gate_spend(handler):
+    """Reserve one answer. Sends the friendly limit itself."""
+    from free_limit import MSG_STORE
+    token, message = _reserve_answer(handler)
+    if token is None:
+        status = 503 if message == MSG_STORE else 429
         handler._send_json({
-            "ok": False, "limitReached": True,
-            "error": f"You've used all {AI_DAILY_LIMIT} free AI questions for today. Come back tomorrow!",
-        }, 429)
-        return None
-    return wallet, remaining
+            "ok": False,
+            "limitReached": status == 429,
+            "error": message,
+        }, status)
+        return None, None
+    return token, _free_limit().remaining(_get_client_ip(handler))
 
 _MAX_AI = int(os.environ.get("MAX_CONCURRENT_JOBS", "8"))
 _MAX_WEBSITE = 2000
@@ -1022,14 +1039,14 @@ def _data_persists():
         return False
     return True
 
-def _reserve_ai():
+def _try_slot():
     """Take one of eight slots. A full list is not counted."""
     global _ai_active
     with _ai_active_lock:
         if _ai_active >= _MAX_AI:
-            return False
+            return None
         _ai_active += 1
-        return True
+        return {"handed": False}
 
 def _release_ai():
     global _ai_active
@@ -1037,8 +1054,9 @@ def _release_ai():
         _ai_active = max(0, _ai_active - 1)
 
 def _begin_ai(handler):
-    if _reserve_ai():
-        return {"handed": False}
+    slot = _try_slot()
+    if slot:
+        return slot
     handler._send_error(_BUSY_AI, 503)
     return None
 
@@ -1150,23 +1168,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_error("index.html not found", 404)
             return
 
-        # Get LCAI on-ramp widget assets (/getlcai/*.js)
-        if path.startswith("/getlcai/") and path.endswith(".js"):
-            js_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                   "getlcai", os.path.basename(path))
-            if os.path.isfile(js_path):
-                with open(js_path, "rb") as f:
-                    body = f.read()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/javascript; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "public, max-age=86400")
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            self._send_error("Not found", 404)
-            return
-
         # Serve static assets (icon, favicon, etc.) from the same directory
         STATIC_TYPES = {
             ".png": "image/png", ".ico": "image/x-icon",
@@ -1201,10 +1202,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/job":
             qs     = parse_qs(parsed.query)
             job_id = qs.get("id", [""])[0].strip()
-            wallet = (qs.get("wallet", [""])[0] or "").strip().lower()
             with _jobs_lock:
                 job = _jobs.get(job_id)
-            if not job or (job.get("wallet") or "") != wallet:
+            if not job_id or not job:
                 self._send_error("Job not found", 404)
                 return
             public = {key: value for key, value in job.items() if key != "wallet"}
@@ -1255,31 +1255,32 @@ class Handler(BaseHTTPRequestHandler):
             self._send_error("question too long (max 3000 chars)")
             return
 
+        _limit_token = None
         token = _begin_ai(self)
         if token is None:
             return
         try:
-            gated = _gate_spend(self, body, "ask", _sha256(question))
-            if not gated:
+            _limit_token, remaining = _gate_spend(self)
+            if _limit_token is None:
                 return
-            _ai_ip = _get_client_ip(self)
-            _wallet, remaining = gated
 
             import uuid
             job_id = str(uuid.uuid4())
-            _remember_job(job_id, {"status": "pending", "ts": time.time(), "wallet": _wallet})
+            _remember_job(job_id, {"status": "pending", "ts": time.time()})
 
             def _run():
                 try:
                     answer = run_inference(question)
                     _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer})
                 except Exception as e:
-                    _refund_ai(_ai_ip, _wallet)
+                    _settle_ai(_limit_token, True, False)
                     _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
 
             _finish_ai(token, _run)
             self._send_json({"ok": True, "jobId": job_id, "remaining": remaining})
         finally:
+            if token is not None and not token.get("handed"):
+                _settle_ai(_limit_token, False, False)
             _abandon_ai(token)
 
     def _handle_check_contract(self):
@@ -1297,15 +1298,14 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         # Unknown contract — wallet proof and quota before any AIVM spend
+        _limit_token = None
         token = _begin_ai(self)
         if token is None:
             return
         try:
-            gated = _gate_spend(self, body, "contract", _sha256(address.lower()))
-            if not gated:
+            _limit_token, remaining = _gate_spend(self)
+            if _limit_token is None:
                 return
-            _ai_ip = _get_client_ip(self)
-            _wallet, remaining = gated
 
             # Live data enrichment — Etherscan + Ethereum RPC + Lightchain RPC
             import urllib.request as _ur
@@ -1385,7 +1385,7 @@ class Handler(BaseHTTPRequestHandler):
 
             import uuid
             job_id = str(uuid.uuid4())
-            _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "contract", "address": addr_norm, "wallet": _wallet})
+            _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "contract", "address": addr_norm})
 
             # Return jobId immediately — enrichment + AIVM run in background
             self._send_json({
@@ -1556,11 +1556,13 @@ class Handler(BaseHTTPRequestHandler):
                         answer = answer.rstrip() + f"\n\nReview on Etherscan: {_es_link}"
                     _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "contract"})
                 except Exception as e:
-                    _refund_ai(_ai_ip, _wallet)
+                    _settle_ai(_limit_token, True, False)
                     _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
 
             _finish_ai(token, _run)
         finally:
+            if token is not None and not token.get("handed"):
+                _settle_ai(_limit_token, False, False)
             _abandon_ai(token)
 
     def _handle_check_url(self):
@@ -1582,15 +1584,14 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         # Unknown URL — wallet proof and quota before any AIVM spend
+        _limit_token = None
         token = _begin_ai(self)
         if token is None:
             return
         try:
-            gated = _gate_spend(self, body, "url", _sha256(url))
-            if not gated:
+            _limit_token, remaining = _gate_spend(self)
+            if _limit_token is None:
                 return
-            _ai_ip = _get_client_ip(self)
-            _wallet, remaining = gated
 
             # Domain summary for the model (parsed server-side)
             try:
@@ -1627,19 +1628,21 @@ class Handler(BaseHTTPRequestHandler):
 
             import uuid
             job_id = str(uuid.uuid4())
-            _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "url", "url": url, "wallet": _wallet})
+            _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "url", "url": url})
 
             def _run():
                 try:
                     answer = run_inference(prompt)
                     _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "url"})
                 except Exception as e:
-                    _refund_ai(_ai_ip, _wallet)
+                    _settle_ai(_limit_token, True, False)
                     _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
 
             _finish_ai(token, _run)
             self._send_json({"ok": True, "quick": False, "jobId": job_id, "remaining": remaining})
         finally:
+            if token is not None and not token.get("handed"):
+                _settle_ai(_limit_token, False, False)
             _abandon_ai(token)
 
     def _handle_check_wallet(self):
@@ -1789,15 +1792,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send_error("invalid address format")
             return
 
+        _limit_token = None
         token = _begin_ai(self)
         if token is None:
             return
         try:
-            gated = _gate_spend(self, body, "bot", _sha256(address.lower()))
-            if not gated:
+            _limit_token, remaining = _gate_spend(self)
+            if _limit_token is None:
                 return
-            _ai_ip = _get_client_ip(self)
-            _wallet, remaining = gated
 
             # On-chain lookup — parallel threads to avoid sequential timeout
             import urllib.request as _ur
@@ -1939,7 +1941,7 @@ class Handler(BaseHTTPRequestHandler):
 
             import uuid
             job_id = str(uuid.uuid4())
-            _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "bot", "address": address, "wallet": _wallet})
+            _remember_job(job_id, {"status": "pending", "ts": time.time(), "type": "bot", "address": address})
 
             # Send jobId immediately — explorers + AIVM run fully in background
             self._send_json({
@@ -2071,11 +2073,13 @@ class Handler(BaseHTTPRequestHandler):
                     answer = run_inference(prompt)
                     _remember_job(job_id, {"status": "done", "ts": time.time(), "answer": answer, "type": "bot"})
                 except Exception as e:
-                    _refund_ai(_ai_ip, _wallet)
+                    _settle_ai(_limit_token, True, False)
                     _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
 
             _finish_ai(token, _run)
         finally:
+            if token is not None and not token.get("handed"):
+                _settle_ai(_limit_token, False, False)
             _abandon_ai(token)
 
 
@@ -2304,44 +2308,31 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
 
-        wallet, auth_err = _auth_caller(body, "airdrop", _sha256(addr_l))
-        if auth_err:
-            self._send_json({
-                "ok": True,
-                "authRequired": True,
-                "aiUsed": False,
-                "flagged": flagged[:10],
-                "clean": len(clean),
-                "total": len(all_tokens),
-                "ethCount": eth_n,
-                "lightchainCount": lc_n,
-                "tokens": all_tokens[:40],
-                "message": "Sign with your wallet to run the AI check.",
-            })
+        flags = {
+            "ok": True,
+            "aiUsed": False,
+            "flagged": flagged[:10],
+            "clean": len(clean),
+            "total": len(all_tokens),
+            "ethCount": eth_n,
+            "lightchainCount": lc_n,
+            "tokens": all_tokens[:40],
+        }
+        _limit_token, message = _reserve_answer(self)
+        if _limit_token is None:
+            flags["limitReached"] = True
+            flags["message"] = message
+            self._send_json(flags)
             return
-        token = _begin_ai(self)
+        token = _try_slot()
         if token is None:
+            _settle_ai(_limit_token, False, False)
+            _limit_token = None
+            flags["message"] = "The checker is busy. Try again in a few minutes."
+            self._send_json(flags)
             return
         try:
-            allowed, remaining = _allow_ai(_get_client_ip(self), wallet)
-            if not allowed:
-                self._send_json({
-                    "ok": True,
-                    "flagged": flagged[:10],
-                    "clean": len(clean),
-                    "total": len(all_tokens),
-                    "ethCount": eth_n,
-                    "lightchainCount": lc_n,
-                    "aiUsed": False,
-                    "limitReached": True,
-                    "tokens": all_tokens[:40],
-                    "message": (
-                        f"Found {len(flagged)} suspicious token(s) by name. "
-                        f"AI daily limit reached — showing name-based flags only. "
-                        + _summary_msg(True)
-                    ),
-                })
-                return
+            remaining = _free_limit().remaining(_get_client_ip(self))
 
             to_analyze = flagged[:8]
             token_list = "\n".join(
@@ -2371,7 +2362,6 @@ class Handler(BaseHTTPRequestHandler):
                 "type": "airdrop_scan",
                 "flagged": flagged, "clean": len(clean), "total": len(all_tokens),
                 "ethCount": eth_n, "lightchainCount": lc_n,
-                "wallet": wallet,
             })
 
             def _run():
@@ -2389,6 +2379,7 @@ class Handler(BaseHTTPRequestHandler):
                         "message": _summary_msg(True),
                     })
                 except Exception as e:
+                    _settle_ai(_limit_token, True, False)
                     _remember_job(job_id, {"status": "error", "ts": time.time(), "error": "AI check failed."})
 
             _finish_ai(token, _run)
@@ -2402,6 +2393,8 @@ class Handler(BaseHTTPRequestHandler):
                 "remaining": remaining,
             })
         finally:
+            if token is not None and not token.get("handed"):
+                _settle_ai(_limit_token, False, False)
             _abandon_ai(token)
 
 
