@@ -159,7 +159,8 @@
   }
   .mobile-nav::-webkit-scrollbar { display: none; }
   .mobile-nav-inner::-webkit-scrollbar { display: none; }
-  .mobile-nav-inner { display: flex; flex: 1; min-width: 0; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .mobile-nav-inner { display: flex; flex: 1; min-width: 0; overflow-x: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .mobile-nav-btn[hidden] { display: none; }
   .mobile-nav-more { flex: 0 0 auto; border: none; border-left: 1px solid rgba(255,255,255,0.12); background: rgba(8,12,22,0.98); color: var(--cyan); font-weight: 800; font-size: 18px; font-family: inherit; padding: 10px 16px; cursor: pointer; }
   .mobile-more-panel { display: none; position: fixed; left: 0; right: 0; bottom: 72px; background: rgba(8,12,22,0.98); border-top: 1px solid rgba(255,255,255,0.1); z-index: 201; padding: 12px; grid-template-columns: 1fr 1fr; gap: 8px; }
   .mobile-more-panel.open { display: grid; }
@@ -936,12 +937,12 @@ I'll give you a straight answer in plain English. 🛡️</div>
 <div style="text-align:center;padding:16px 20px;border-top:1px solid rgba(255,255,255,0.07);">
   <a href="https://keiko-dev-lcai.github.io/orcapod/" target="_blank" style="color:#7ec8e3;font-size:18px;text-decoration:none;font-weight:600;letter-spacing:.02em;"><span id="footerPod">🐬 Other Orca dApps →</span></a>
 </div>
-<div style="text-align:center;padding:8px 16px 16px;font-size:18px;opacity:0.5;"><span id="footerContact">Questions or ideas? </span><a href="https://x.com/KeikoDevLCAI" target="_blank" rel="noopener" style="color:#6c47ff;font-weight:600;text-decoration:none;"><span id="footerContactLink">Contact on X @KeikoDevLCAI</span></a></div>
+<div style="text-align:center;padding:8px 16px 16px;font-size:18px;"><span id="footerContact" style="opacity:0.5">Questions or ideas?</span> <a href="https://x.com/KeikoDevLCAI" target="_blank" rel="noopener" style="color:var(--cyan);font-weight:600;text-decoration:none;"><span id="footerContactLink">Contact on X @KeikoDevLCAI</span></a></div>
 
   </div>
 </div>
 
-<script src="i18n-ui.js?v=20261222-7"></script>
+<script src="i18n-ui.js?v=20261223-1"></script>
 <script>
 const BACKEND_URL = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
   ? 'http://localhost:8186'
@@ -1759,6 +1760,7 @@ function guessVerdict(text) {
 
 // ── Wallet Audit ────────────────────────────────────────────────────────
 let _auditAddress = '';
+let _auditConnected = false;
 function netInfo(chainId) {
   if (chainId === '0x1') return { name: t('net_eth'), ok: true, color: 'var(--green)' };
   if (chainId === '0x23f0') return { name: t('net_lcai'), ok: true, color: 'var(--cyan)' };
@@ -1801,10 +1803,12 @@ async function connectViaWalletConnect() {
 function showAuditReport(info) {
   _auditAddress = info.address;
   document.getElementById('auditAddress').textContent = info.address.slice(0, 8) + '...' + info.address.slice(-6);
+  _auditConnected = !!info.connected;
   const label = document.getElementById('auditConnectedLabel');
   if (label) label.textContent = info.connected ? t('audit_connected_label') : t('audit_address_label');
   document.getElementById('auditConnectBox').style.display = 'none';
   document.getElementById('auditResults').style.display = 'block';
+  syncAuditAction();
   document.getElementById('auditNetwork').innerHTML = info.networkHtml;
   document.getElementById('auditEth').textContent = info.ethLabel;
   document.getElementById('auditLcai').textContent = info.lcaiLabel;
@@ -1820,24 +1824,13 @@ function showAuditReport(info) {
   syncSwitchTip();
   const checks = info.checks || [];
   const checksEl = document.getElementById('auditChecks');
-  const scored = checks.filter(c => c.ok !== null);
-  const passed = scored.filter(c => c.ok).length;
-  const pct = scored.length ? Math.round((passed / scored.length) * 100) : 0;
-  const scoreColor = pct >= 80 ? 'var(--green)' : pct >= 50 ? 'var(--yellow)' : 'var(--red)';
-  const scoreLabel = pct >= 80 ? 'Healthy' : pct >= 50 ? 'Needs attention' : 'At risk';
-  let scoreHtml = '';
-  if (scored.length) {
-    scoreHtml = '<div style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:14px 16px;margin-bottom:12px">'
-      + '<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px">'
-      + '<span style="font-size:17px;color:var(--text);font-weight:700">Wallet hygiene</span>'
-      + '<span style="font-size:17px;color:' + scoreColor + ';font-weight:700">' + pct + '% · ' + scoreLabel + ' (' + passed + '/' + scored.length + ')</span></div>'
-      + '<div style="height:8px;border-radius:6px;background:rgba(255,255,255,0.08);overflow:hidden"><div style="height:100%;width:' + pct + '%;background:' + scoreColor + '"></div></div></div>';
-  }
-  checksEl.innerHTML = scoreHtml + checks.map(c => {
-    const icon  = c.ok === null ? '🔗' : (c.ok ? '✅' : '⚠️');
-    const color = c.ok === null ? 'rgba(0,212,255,0.08)' : (c.ok ? 'rgba(0,230,118,0.07)' : 'rgba(255,170,0,0.07)');
-    const border= c.ok === null ? 'rgba(0,212,255,0.2)' : (c.ok ? 'rgba(0,230,118,0.25)' : 'rgba(255,170,0,0.3)');
-    return '<div style="background:' + color + ';border:1px solid ' + border + ';border-radius:10px;padding:14px 16px;font-size:18px;display:flex;gap:12px;align-items:flex-start"><span style="font-size:18px;flex-shrink:0">' + icon + '</span><span style="line-height:1.6">' + esc(c.text) + '</span></div>';
+  checksEl.innerHTML = checks.map(c => {
+    const fact = c.fact === true;
+    const icon  = fact ? '' : (c.ok === null ? '🔗' : (c.ok ? '✅' : '⚠️'));
+    const color = fact ? 'rgba(255,255,255,0.04)' : (c.ok === null ? 'rgba(0,212,255,0.08)' : (c.ok ? 'rgba(0,230,118,0.07)' : 'rgba(255,170,0,0.07)'));
+    const border= fact ? 'rgba(255,255,255,0.12)' : (c.ok === null ? 'rgba(0,212,255,0.2)' : (c.ok ? 'rgba(0,230,118,0.25)' : 'rgba(255,170,0,0.3)'));
+    const mark = icon ? '<span style="font-size:18px;flex-shrink:0">' + icon + '</span>' : '';
+    return '<div style="background:' + color + ';border:1px solid ' + border + ';border-radius:10px;padding:14px 16px;font-size:18px;display:flex;gap:12px;align-items:flex-start">' + mark + '<span style="line-height:1.6">' + esc(c.text) + '</span></div>';
   }).join('');
   try { loadAuditHoldings(info.address); } catch (e) {}
   bringStartIntoView(document.getElementById('auditResults'));
@@ -1873,10 +1866,10 @@ async function auditPastedAddress() {
     const ethBal = Number(facts.eth.balance || 0);
     const lcaiBal = Number(facts.lcai.balance || 0);
     const checks = [];
-    if (ethBal < 0.005) checks.push({ ok: false, text: t('audit_check_low_eth', { bal: ethBal.toFixed(4) }) });
+    if (ethBal < 0.005) checks.push({ fact: true, text: t('audit_check_low_eth') });
     else checks.push({ ok: true, text: t('audit_check_eth_ok') });
     if (lcaiBal > 0) checks.push({ ok: true, text: t('audit_check_lcai_native') });
-    else checks.push({ ok: false, text: t('audit_check_lcai_native_low') });
+    else checks.push({ fact: true, text: t('audit_check_lcai_native_low') });
     checks.push({ ok: null, text: t('audit_check_revoke') });
     showAuditReport({
       address: address,
@@ -1954,16 +1947,16 @@ async function connectWalletAudit() {
     }
 
     if (chainId === '0x1' && nativeBal < 0.005) {
-      checks.push({ ok: false, text: t('audit_check_low_eth', {bal: nativeBal.toFixed(4)}) });
+      checks.push({ fact: true, text: t('audit_check_low_eth') });
     } else if (chainId === '0x1') {
       checks.push({ ok: true, text: t('audit_check_eth_ok') });
     }
 
     if (chainId === '0x23f0') {
       if (nativeBal > 0) {
-        checks.push({ ok: true, text: t('audit_check_lcai_native') || 'Native LCAI balance found — you can pay gas on Lightchain dApps.' });
+        checks.push({ ok: true, text: t('audit_check_lcai_native') });
       } else {
-        checks.push({ ok: false, text: t('audit_check_lcai_native_low') || 'No native LCAI yet — bridge from Ethereum or get it at bridge.lightchain.ai for gas.' });
+        checks.push({ fact: true, text: t('audit_check_lcai_native_low') });
       }
     }
 
@@ -2234,8 +2227,17 @@ async function switchAuditNetwork(hexChainId, name) {
   }
 }
 
+function syncAuditAction() {
+  const btn = document.getElementById('auditDisconnectBtn');
+  if (!btn) return;
+  const results = document.getElementById('auditResults');
+  const showing = results && results.style.display !== 'none';
+  btn.textContent = (showing && !_auditConnected) ? t('audit_another') : t('audit_disconnect');
+}
+
 function disconnectAudit() {
   _auditAddress = '';
+  _auditConnected = false;
   _guardAccount = '';
   _guardProvider = null;
   window._guardWallet = '';
@@ -2359,15 +2361,19 @@ function fitMobileNav() {
   const buttons = Array.from(inner.querySelectorAll('.mobile-nav-btn'));
   buttons.forEach(function (b) { b.hidden = false; });
   if (getComputedStyle(nav).display === 'none') return;
-  const room = inner.clientWidth;
-  let used = 0;
+  const limit = inner.getBoundingClientRect().right;
+  let hideRest = false;
   buttons.forEach(function (b) {
-    const width = b.offsetWidth;
-    if (used + width > room) b.hidden = true;
-    else used += width;
+    if (hideRest) { b.hidden = true; return; }
+    const box = b.getBoundingClientRect();
+    if (box.width > 0 && box.right > limit + 0.5) {
+      b.hidden = true;
+      hideRest = true;
+    }
   });
 }
 window.addEventListener('resize', fitMobileNav);
+window.addEventListener('load', fitMobileNav);
 function initLanguagePickers() {
   const onPick = () => applyI18n();
   buildLanguageGrid('langGrid', onPick);
