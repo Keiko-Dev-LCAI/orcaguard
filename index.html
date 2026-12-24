@@ -1158,6 +1158,15 @@ function esc(s) {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+function makerText(s) {
+  var text = String(s == null ? '' : s);
+  text = text.replace(/[\t\n\r\f\v\u2028\u2029]/g, ' ');
+  text = text.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]/g, '');
+  text = text.replace(/MAKER WORDS/g, 'maker words');
+  text = text.replace(/\s+/g, ' ').trim();
+  if (text.length > 60) text = text.slice(0, 60).replace(/\s+$/, '');
+  return text;
+}
 function safeHttpUrl(url) {
   const raw = String(url || '').trim();
   if (!/^https?:\/\//i.test(raw)) return '';
@@ -2090,8 +2099,8 @@ function _renderTokenCards(tokens, emptyMsg) {
     return '<div style="color:var(--muted);line-height:1.5">' + esc(emptyMsg || 'No tokens found.') + '</div>';
   }
   return '<div style="display:grid;gap:8px">' + list.map(function (tok) {
-    const sym = esc(tok.symbol || '?');
-    const name = esc(tok.knownName || tok.name || tok.symbol || '');
+    const sym = esc(makerText(tok.symbol || '?'));
+    const name = esc(makerText(tok.knownName || tok.name || tok.symbol || ''));
     const chain = tok.chain ? ('[' + esc(tok.chain) + '] ') : '';
     const bal = tok.balance != null ? esc(_fmtTokenBal(tok.balance)) + ' ' : '';
     const badge = tok.knownSafe
@@ -2224,7 +2233,7 @@ function _renderFlaggedTokens(tokens, withBorder) {
   return '<div style="display:grid;gap:8px;margin-top:10px">' +
     tokens.map(tok =>
       '<div style="background:rgba(255,68,68,0.07);border:1px solid rgba(255,68,68,0.25);border-radius:8px;padding:12px 14px">' +
-      '<div style="font-weight:700;color:#ff8888;font-size:18px">⚠️ [' + esc(tok.chain || '?') + '] ' + esc(tok.name || '?') + ' (' + esc(tok.symbol || '?') + ')</div>' +
+      '<div style="font-weight:700;color:#ff8888;font-size:18px">⚠️ [' + esc(tok.chain || '?') + '] ' + esc(makerText(tok.name || '?')) + ' (' + esc(makerText(tok.symbol || '?')) + ')</div>' +
       '<div style="font-size:18px;color:var(--muted);margin-top:4px;font-family:monospace;word-break:break-all">' + esc(tok.contract || '') + '</div>' +
       '</div>'
     ).join('') +
