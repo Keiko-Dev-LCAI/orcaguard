@@ -9,16 +9,27 @@
 <title>OrcaGuard — Crypto Safety Assistant</title>
 <style>
   :root {
-  --on-accent: #0a0f1e;
-    --bg: #0a0f1a;
-    --surface: #0f1828;
-    --border: rgba(255,255,255,0.08);
-    --cyan: #00d4ff;
-    --green: #00e676;
-    --red: #ff4444;
-    --yellow: #ffaa00;
-    --muted: #6b8099;
-    --text: #e0eaf5;
+    --bg: #14152C;
+    --bg-deep: #0E0F22;
+    --surface: #1C1E3B;
+    --raised: #24264A;
+    --border: #3D4070;
+    --cyan: #CCCEEF;
+    --green: #CCCEEF;
+    --yellow: #FFC04D;
+    --red: #FF8A8A;
+    --muted: #B9BBE0;
+    --text: #FFFFFF;
+    --fill: #5B4BFF;
+    --on-fill: #FFFFFF;
+    --brand-rgb: 91,75,255;
+    /* a check that came back safe, and nothing else */
+    --safe: #6FE3C4;
+    --safe-rgb: 111,227,196;
+    --warn-rgb: 255,170,0;
+    --danger-rgb: 255,68,68;
+    --danger-text: #F2C4CC;
+    --danger-fill: #A31D35;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 18px; min-height: 100vh; overflow: hidden; }
@@ -26,26 +37,26 @@
   /* ── SIDEBAR LOGO ───────────────────────────────────────────────────── */
   .sidebar-logo { padding: 18px 22px; border-bottom: 1px solid var(--border); cursor: pointer; user-select: none; }
   .sidebar-logo:hover { background: rgba(255,255,255,0.04); }
-  .sidebar-logo-img-wrap { width: 56px; height: 56px; border-radius: 14px; overflow: hidden; display: flex; align-items: center; justify-content: center; box-shadow:none; background: #8dcbd4; margin-bottom: 8px; }
-  .sidebar-logo-img { width: 56px; height: 56px; object-fit: cover; border-radius: 14px; }
-  .sidebar-logo-name { font-size: 28px; font-weight: 800; color: var(--cyan); letter-spacing: -0.3px; margin-bottom: 6px; line-height: 1.1; }
-  .header-badge { background: rgba(0,230,118,0.1); border: 1px solid rgba(0,230,118,0.3); color: var(--green); font-size: 17px; font-weight: 600; padding: 5px 12px; border-radius: 20px; display: inline-block; }
+  .sidebar-logo-img-wrap { width: 56px; height: 56px; border-radius: 50%; overflow: hidden; display: flex; align-items: center; justify-content: center; box-shadow:none; background: var(--cyan); margin-bottom: 8px; }
+  .sidebar-logo-img { width: 56px; height: 56px; object-fit: cover; border-radius: 50%; }
+  .sidebar-logo-name { font-size: 28px; font-weight: 800; color: var(--text); letter-spacing: -0.3px; margin-bottom: 6px; line-height: 1.1; }
+  .header-badge { background: rgba(var(--brand-rgb),0.1); border: 1px solid rgba(var(--brand-rgb),0.3); color: var(--green); font-size: 17px; font-weight: 600; padding: 5px 12px; border-radius: 20px; display: inline-block; }
 
   .layout { display: flex; height: 100vh; overflow: hidden; }
-  .sidebar { width: 360px; flex-shrink: 0; background: rgba(0,0,0,0.2); border-right: 1px solid var(--border); padding: 0; position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  .sidebar { width: 360px; flex-shrink: 0; background: var(--bg-deep); border-right: 1px solid var(--border); padding: 0; position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
   .sidebar-nav { flex: 1; min-height: 0; overflow-y: auto; }
   .sidebar-label { font-size: 18px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; padding: 0 24px 6px; margin-top: 10px; }
   .sidebar-label:first-of-type { margin-top: 12px; }
   .nav-item { display: flex; align-items: center; gap: 14px; padding: 13px 24px; cursor: pointer; font-size: 24px; color: var(--muted); border-left: 0 solid transparent; transition: all 0.15s; line-height: 1.2; }
   .nav-item:hover { background: rgba(255,255,255,0.04); color: var(--text); }
-  .nav-item.active { background: rgba(0,212,255,0.08); color: var(--cyan);  }
+  .nav-item.active { background: var(--fill); color: var(--on-fill); }
   .nav-icon { font-size: 26px; width: 32px; text-align: center; flex-shrink: 0; }
 
 
   .lang-section { padding: 14px 22px 18px; border-top: 1px solid var(--border); flex-shrink: 0; }
   .mobile-lang-bar { display: none; padding: 12px 0 16px; margin-bottom: 8px; border-bottom: 1px solid var(--border); }
   .mobile-brand-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .mobile-app-name { font-size: 28px; font-weight: 800; color: var(--cyan); line-height: 1.1; }
+  .mobile-app-name { font-size: 28px; font-weight: 800; color: var(--text); line-height: 1.1; }
   .lang-toggle { background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 16px; font-family: inherit; cursor: pointer; }
   .lang-grid[hidden] { display: none; }
   .lang-section-title { font-size: 18px; font-weight: 700; color: var(--text); margin-bottom: 4px; }
@@ -54,10 +65,10 @@
   #mobileLangGrid { margin-top: 12px; }
   .lang-btn { padding: 10px 8px; border-radius: 10px; border: 2px solid var(--border);
     background: rgba(0,0,0,0.25); color: var(--text); font-size: 14px; cursor: pointer; font-family: inherit; }
-  .lang-btn.active { border-color: var(--cyan); background: rgba(0,212,255,0.12); }
+  .lang-btn.active { border-color: var(--fill); background: rgba(var(--brand-rgb),0.35); }
 
   .android-install { padding: 14px 22px 18px; border-top: 1px solid var(--border); flex-shrink: 0; }
-  .android-install-btn { display: block; text-align: center; background: var(--cyan); color: #000; font-weight: 800; font-size: 17px; padding: 12px 14px; border-radius: 10px; text-decoration: none; }
+  .android-install-btn { display: block; text-align: center; background: var(--fill); color: var(--on-fill); font-weight: 800; font-size: 17px; padding: 12px 14px; border-radius: 10px; text-decoration: none; }
   .android-install-btn:hover { opacity: 0.9; }
   .android-install-hint { margin-top: 8px; font-size: 14px; color: var(--muted); line-height: 1.5; }
 
@@ -76,24 +87,27 @@
   .check-input { flex: 1; background: rgba(0,0,0,0.3); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; color: var(--text); font-size: 18px; font-family: monospace; outline: none; transition: border-color 0.15s; }
   .check-input:focus { border-color: var(--cyan); }
   .check-input::placeholder { color: var(--muted); }
-  .check-btn { background: var(--cyan); color: #000; border: none; border-radius: 8px; padding: 14px 28px; font-weight: 700; font-size: 18px; cursor: pointer; white-space: nowrap; transition: opacity 0.15s; }
+  .check-btn { background: var(--fill); color: var(--on-fill); border: none; border-radius: 8px; padding: 14px 28px; font-weight: 700; font-size: 18px; cursor: pointer; white-space: nowrap; transition: opacity 0.15s; }
   .check-btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .check-btn:hover:not(:disabled) { opacity: 0.85; }
 
   .result-box { margin-top: 16px; border-radius: 12px; padding: 20px 22px; display: none; }
-  .result-safe { background: rgba(0,230,118,0.07); border: 1px solid rgba(0,230,118,0.3); }
-  .result-caution { background: rgba(255,170,0,0.07); border: 1px solid rgba(255,170,0,0.3); }
-  .result-danger { background: rgba(255,68,68,0.07); border: 1px solid rgba(255,68,68,0.3); }
-  .result-pending { background: rgba(0,212,255,0.05); border: 1px solid rgba(0,212,255,0.2); }
-  .result-invalid { background: rgba(255,170,0,0.07); border: 1px solid rgba(255,170,0,0.2); }
+  .result-safe { background: rgba(var(--safe-rgb),0.10); border: 1px solid rgba(var(--safe-rgb),0.55); box-shadow: inset 5px 0 0 var(--safe); }
+  .result-caution { background: rgba(var(--warn-rgb),0.10); border: 1px solid rgba(var(--warn-rgb),0.55); box-shadow: inset 5px 0 0 var(--yellow); }
+  .result-danger { background: rgba(var(--danger-rgb),0.14); border: 1px solid rgba(var(--danger-rgb),0.7); box-shadow: inset 5px 0 0 var(--red); }
+  .result-pending { background: rgba(var(--brand-rgb),0.05); border: 1px solid rgba(var(--brand-rgb),0.2); }
+  .result-invalid { background: rgba(var(--warn-rgb),0.07); border: 1px solid rgba(var(--warn-rgb),0.2); }
   .result-note { background: rgba(255,255,255,0.04); border: 1px solid var(--border); }
   .note-title { font-weight: 700; font-size: 20px; margin-bottom: 8px; color: var(--text); }
   .ai-wallet-note { font-size: 18px; color: var(--muted); line-height: 1.5; margin: 0 0 12px; }
   .verdict-badge { display: inline-block; font-size: 20px; font-weight: 800; margin-bottom: 10px; }
+  .result-safe .verdict-badge { color: var(--safe); }
+  .result-caution .verdict-badge { color: var(--yellow); }
+  .result-danger .verdict-badge { color: var(--on-fill); background: var(--danger-fill); box-shadow: 0 0 0 6px var(--danger-fill); border-radius: 2px; }
   .result-text { font-size: 18px; line-height: 1.7; white-space: pre-wrap; }
   .result-links { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
-  .result-link { font-size: 18px; color: var(--cyan); text-decoration: none; background: rgba(0,212,255,0.1); border: 1px solid rgba(0,212,255,0.2); border-radius: 4px; padding: 5px 12px; }
-  .result-link:hover { background: rgba(0,212,255,0.2); }
+  .result-link { font-size: 18px; color: var(--cyan); text-decoration: none; background: rgba(var(--brand-rgb),0.1); border: 1px solid rgba(var(--brand-rgb),0.2); border-radius: 4px; padding: 5px 12px; }
+  .result-link:hover { background: rgba(var(--brand-rgb),0.2); }
   .result-text.ai-blocks, .ai-msg.ai-blocks { white-space: normal; }
   .ai-blocks p { margin: 0 0 8px; }
   .ai-blocks h1, .ai-blocks h2, .ai-blocks h3, .ai-blocks h4, .ai-blocks h5, .ai-blocks h6 { font-weight: 800; margin: 12px 0 6px; line-height: 1.35; color: var(--text); }
@@ -109,28 +123,29 @@
   .info-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 24px 26px; margin-bottom: 16px; }
   .info-card-title { font-weight: 700; font-size: 22px; margin-bottom: 12px; display: flex; align-items: center; gap: 10px; }
   .info-card p { font-size: 18px; color: var(--muted); line-height: 1.7; margin-bottom: 8px; }
-  .info-card code { color: var(--cyan); font-family: monospace; font-size: 18px; background: rgba(0,212,255,0.08); padding: 3px 8px; border-radius: 4px; word-break: break-all; }
+  .info-card code { color: var(--cyan); font-family: monospace; font-size: 18px; background: rgba(var(--brand-rgb),0.08); padding: 3px 8px; border-radius: 4px; word-break: break-all; }
 
-  .warning-banner { background: rgba(255,68,68,0.08); border: 1px solid rgba(255,68,68,0.3); border-radius: 12px; padding: 20px 22px; margin-bottom: 20px; }
-  .warning-banner-title { font-weight: 700; color: #ff6666; margin-bottom: 8px; font-size: 20px; }
-  .warning-banner p { font-size: 18px; color: #cc8888; line-height: 1.6; }
+  .warning-banner { background: rgba(var(--danger-rgb),0.08); border: 1px solid rgba(var(--danger-rgb),0.3); border-radius: 12px; padding: 20px 22px; margin-bottom: 20px; }
+  .warning-banner-title { font-weight: 700; color: var(--red); margin-bottom: 8px; font-size: 20px; }
+  .warning-banner p { font-size: 18px; color: var(--danger-text); line-height: 1.6; }
 
-  .safe-banner { background: rgba(0,230,118,0.07); border: 1px solid rgba(0,230,118,0.25); border-radius: 12px; padding: 20px 22px; margin-bottom: 16px; }
+  .safe-banner { background: rgba(var(--brand-rgb),0.07); border: 1px solid rgba(var(--brand-rgb),0.25); border-radius: 12px; padding: 20px 22px; margin-bottom: 16px; }
   .safe-banner-title { font-weight: 700; color: var(--green); margin-bottom: 8px; font-size: 20px; }
-  .safe-banner p { font-size: 18px; color: #88bb99; line-height: 1.6; }
-  .safe-banner a { color: var(--cyan); }
+  .safe-banner p { font-size: 18px; color: var(--muted); line-height: 1.6; }
+  .safe-banner a:not(.check-btn) { color: var(--cyan); }
 
   .scam-list { list-style: none; display: grid; gap: 12px; }
-  .scam-list li { background: rgba(255,68,68,0.06); border: 1px solid rgba(255,68,68,0.2); border-radius: 10px; padding: 16px 20px; font-size: 18px; display: flex; align-items: flex-start; gap: 14px; }
+  .scam-list li { background: rgba(var(--danger-rgb),0.06); border: 1px solid rgba(var(--danger-rgb),0.2); border-radius: 10px; padding: 16px 20px; font-size: 18px; display: flex; align-items: flex-start; gap: 14px; }
   .scam-list li .icon { font-size: 22px; flex-shrink: 0; margin-top: 2px; }
-  .scam-list li .desc { color: #cc9999; line-height: 1.6; }
-  .scam-list li strong { color: #ff8888; }
+  .scam-list li .desc { color: var(--danger-text); line-height: 1.6; }
+  .scam-list li strong { color: var(--red); }
 
   /* ── HOME PAGE CARDS ──────────────────────────────────────────────── */
   .home-intro { font-size: 20px; color: var(--muted); line-height: 1.6; margin-bottom: 14px; }
   .section-cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 16px; }
   .section-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; cursor: pointer; transition: border-color 0.15s, background 0.15s; }
-  .section-card:hover { border-color: rgba(0,212,255,0.4); background: rgba(0,212,255,0.05); }
+  .section-card:hover { border-color: rgba(var(--brand-rgb),0.4); background: rgba(var(--brand-rgb),0.05); }
+  #homeGuideBody span { text-decoration: underline; text-underline-offset: 3px; }
   .section-card-icon { font-size: 28px; margin-bottom: 8px; }
   .section-card-title { font-size: 20px; font-weight: 700; color: var(--text); margin-bottom: 6px; }
   .section-card-desc { font-size: 18px; color: var(--muted); line-height: 1.45; }
@@ -139,19 +154,20 @@
   .ai-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
   .ai-messages { height: 420px; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
   .ai-msg { max-width: 85%; padding: 14px 18px; border-radius: 12px; font-size: 18px; line-height: 1.7; white-space: pre-wrap; }
-  .ai-msg.bot { background: rgba(0,212,255,0.08); border: 1px solid rgba(0,212,255,0.15); align-self: flex-start; color: var(--text); }
+  .ai-msg.bot { background: rgba(var(--brand-rgb),0.08); border: 1px solid rgba(var(--brand-rgb),0.15); align-self: flex-start; color: var(--text); }
   .ai-msg.user { background: rgba(255,255,255,0.06); border: 1px solid var(--border); align-self: flex-end; color: var(--text); }
   .ai-input-row { border-top: 1px solid var(--border); padding: 14px; display: flex; gap: 10px; }
   .ai-input { flex: 1; background: rgba(0,0,0,0.3); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; color: var(--text); font-size: 18px; outline: none; resize: none; height: 50px; font-family: inherit; }
   .ai-input:focus { border-color: var(--cyan); }
-  .ai-send { background: var(--cyan); color: #000; border: none; border-radius: 8px; padding: 12px 22px; font-weight: 700; font-size: 18px; cursor: pointer; }
+  .ai-input::placeholder { color: var(--muted); }
+  .ai-send { background: var(--fill); color: var(--on-fill); border: none; border-radius: 8px; padding: 12px 22px; font-weight: 700; font-size: 18px; cursor: pointer; }
   .ai-send:disabled { opacity: 0.5; }
 
   /* ── MOBILE NAV ───────────────────────────────────────────────────── */
   .mobile-nav {
     display: none;
     position: fixed; bottom: 0; left: 0; right: 0;
-    background: rgba(8,12,22,0.98);
+    background: var(--bg-deep);
     border-top: 1px solid rgba(255,255,255,0.1);
     overflow: hidden;
     z-index: 200;
@@ -161,8 +177,8 @@
   .mobile-nav-inner::-webkit-scrollbar { display: none; }
   .mobile-nav-inner { display: flex; flex: 1; min-width: 0; overflow-x: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
   .mobile-nav-btn[hidden] { display: none; }
-  .mobile-nav-more { flex: 0 0 auto; border: none; border-left: 1px solid rgba(255,255,255,0.12); background: rgba(8,12,22,0.98); color: var(--cyan); font-weight: 800; font-size: 18px; font-family: inherit; padding: 10px 16px; cursor: pointer; }
-  .mobile-more-panel { display: none; position: fixed; left: 0; right: 0; bottom: 72px; background: rgba(8,12,22,0.98); border-top: 1px solid rgba(255,255,255,0.1); z-index: 201; padding: 12px; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .mobile-nav-more { flex: 0 0 auto; border: none; border-left: 1px solid rgba(255,255,255,0.12); background: var(--bg-deep); color: var(--cyan); font-weight: 800; font-size: 18px; font-family: inherit; padding: 10px 16px; cursor: pointer; }
+  .mobile-more-panel { display: none; position: fixed; left: 0; right: 0; bottom: 72px; background: var(--bg-deep); border-top: 1px solid rgba(255,255,255,0.1); z-index: 201; padding: 12px; grid-template-columns: 1fr 1fr; gap: 8px; }
   .mobile-more-panel.open { display: grid; }
   .mobile-more-item { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 12px 10px; font-size: 16px; font-family: inherit; font-weight: 700; cursor: pointer; text-align: left; }
   .mobile-nav-btn {
@@ -175,7 +191,7 @@
     border-top: 2px solid transparent;
   }
   .mobile-nav-btn .mnav-icon { font-size: 24px; line-height: 1; }
-  .mobile-nav-btn.active { color: var(--cyan); border-top-color: var(--cyan); }
+  .mobile-nav-btn.active { color: var(--text); border-top-color: var(--fill); background: rgba(var(--brand-rgb),0.35); }
   .mobile-nav-btn:active { background: rgba(255,255,255,0.05); }
 
   /* ── MOBILE RESPONSIVE ────────────────────────────────────────────── */
@@ -239,7 +255,7 @@
   }
 </style>
   <link rel="manifest" href="manifest.json">
-  <meta name="theme-color" content="#00b4a2">
+  <meta name="theme-color" content="#14152C">
   <link rel="apple-touch-icon" href="icon-192.png">
   <script src="./vendor/browser-process.js"></script>
   <script src="./vendor/walletconnect-ethereum-provider-2.17.3.umd.js"></script>
@@ -255,7 +271,7 @@
   <div class="sidebar">
     <div class="sidebar-logo" onclick="showPage('home')">
       <div class="sidebar-logo-img-wrap">
-        <img src="orca-mascot.png" class="sidebar-logo-img" alt="OrcaGuard">
+        <img src="brand/orca-mark.png" class="sidebar-logo-img" alt="OrcaGuard">
       </div>
       <div class="sidebar-logo-name">OrcaGuard</div>
       <div class="header-badge" id="serverBadge">● Checking...</div>
@@ -314,7 +330,7 @@
       <div class="page-title" id="homeTitle">🛡️ Welcome to OrcaGuard</div>
       <div class="page-sub" id="homeSub">Your crypto safety companion for the Lightchain AI (LCAI) community. Before you buy a token, connect to a site, or send funds anywhere — run it through here first. It takes seconds and could save you everything.</div>
 
-      <div class="check-box" style="margin-bottom:18px;border-color:rgba(0,212,255,0.3)">
+      <div class="check-box" style="margin-bottom:18px;border-color:rgba(var(--brand-rgb),0.3)">
         <div class="check-label" id="quickCheckLabel">⚡ Quick check — paste anything</div>
         <div class="input-row">
           <input class="check-input" id="quickCheckInput" data-result="quickCheckResult" placeholder="Paste a token address, a website, or describe the situation…" />
@@ -375,7 +391,7 @@
         </div>
       </div>
 
-      <div class="info-card" style="border-color:rgba(0,212,255,0.25);background:rgba(0,212,255,0.04);padding:14px 20px;margin-bottom:0">
+      <div class="info-card" style="border-color:rgba(var(--brand-rgb),0.25);background:rgba(var(--brand-rgb),0.04);padding:14px 20px;margin-bottom:0">
         <div class="info-card-title" style="font-size:20px;margin-bottom:8px" id="homeGuideTitle">🧭 Not sure where to start?</div>
         <div id="homeGuideBody" style="display:grid;gap:6px">
           <div style="font-size:18px;color:var(--text);line-height:1.5">📋 <strong style="color:#fff">Got a token address?</strong> &rarr; <span style="color:var(--cyan);cursor:pointer" onclick="showPage('contract')">Contract Checker</span></div>
@@ -415,7 +431,7 @@
         <p style="margin-top:8px">Any other token claiming to be LCAI with a different address is a scam.</p></div>
       </div>
 
-      <div class="info-card" style="border-color:rgba(0,212,255,0.2);background:rgba(0,212,255,0.04)">
+      <div class="info-card" style="border-color:rgba(var(--brand-rgb),0.2);background:rgba(var(--brand-rgb),0.04)">
         <div class="info-card-title" id="contractInfo3Title">💡 Native LCAI on Lightchain Mainnet has no contract address — and that's normal</div>
         <div id="contractInfo3Body"><p>LCAI exists in two forms. On <strong style="color:#fff">Lightchain Mainnet</strong>, LCAI is the native currency of the blockchain — the same way ETH is native to Ethereum. Native currencies don't have contract addresses because they're built into the chain itself, not issued by a smart contract.</p>
         <p style="margin-top:8px">On <strong style="color:#fff">Ethereum</strong>, LCAI exists as an ERC-20 token (the contract address above). This is the version you buy on Uniswap and bridge over to Lightchain.</p>
@@ -544,8 +560,8 @@
           <div class="info-card" style="padding:18px 20px">
             <div style="font-size:18px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px" id="auditNetworkLabel">Network</div>
             <div id="auditNetwork" style="font-size:18px;font-weight:700;margin-bottom:8px"></div>
-            <button id="auditSwitchEth" onclick="switchAuditNetwork('0x1','Ethereum Mainnet')" style="display:none;background:rgba(0,212,255,0.12);border:1px solid rgba(0,212,255,0.35);color:var(--cyan);padding:6px 14px;border-radius:6px;cursor:pointer;font-size:18px;font-weight:600">↔ Switch to Ethereum</button>
-            <button id="auditSwitchLcai" onclick="switchAuditNetwork('0x23f0','Lightchain Mainnet')" style="display:none;background:rgba(0,212,255,0.12);border:1px solid rgba(0,212,255,0.35);color:var(--cyan);padding:6px 14px;border-radius:6px;cursor:pointer;font-size:18px;font-weight:600">↔ Switch to Lightchain</button>
+            <button id="auditSwitchEth" onclick="switchAuditNetwork('0x1','Ethereum Mainnet')" style="display:none;background:rgba(var(--brand-rgb),0.12);border:1px solid rgba(var(--brand-rgb),0.35);color:var(--cyan);padding:6px 14px;border-radius:6px;cursor:pointer;font-size:18px;font-weight:600">↔ Switch to Ethereum</button>
+            <button id="auditSwitchLcai" onclick="switchAuditNetwork('0x23f0','Lightchain Mainnet')" style="display:none;background:rgba(var(--brand-rgb),0.12);border:1px solid rgba(var(--brand-rgb),0.35);color:var(--cyan);padding:6px 14px;border-radius:6px;cursor:pointer;font-size:18px;font-weight:600">↔ Switch to Lightchain</button>
           </div>
           <div class="info-card" style="padding:18px 20px">
             <div style="font-size:18px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px" id="auditEthLabel">ETH Balance</div>
@@ -574,7 +590,7 @@
           <div id="airdropResult" style="margin-top:16px"></div>
         </div>
 
-        <div class="info-card" style="border-color:rgba(0,212,255,0.2)">
+        <div class="info-card" style="border-color:rgba(var(--brand-rgb),0.2)">
           <div class="info-card-title" id="auditRevokeTitle">🔍 Check Your Token Approvals</div>
           <div id="auditRevokeBody"><p>Token approvals are permissions you've given to smart contracts to spend your tokens. Old or unlimited approvals are a security risk — a compromised contract could drain your wallet.</p>
           <p style="margin-top:8px">Use <strong style="color:#fff">Revoke.cash</strong> — a trusted, free tool — to see all your active approvals and cancel the ones you don't need:</p></div>
@@ -587,7 +603,7 @@
         <p id="auditWhatBody">When you connect, OrcaGuard automatically checks: which network you're on, your ETH balance (needed for gas), your LCAI balance, and flags any immediate concerns. For a full approval audit, we link you to Revoke.cash — the gold standard for approval management.</p>
       </div>
 
-      <div class="info-card" style="border-color:rgba(255,170,0,0.25);background:rgba(255,170,0,0.04)">
+      <div class="info-card" style="border-color:rgba(var(--warn-rgb),0.25);background:rgba(var(--warn-rgb),0.04)">
         <div class="info-card-title" id="auditTrustTitle">📱 Trust Wallet tip — portfolio view vs. DApp browser</div>
         <div id="auditTrustBody"><p>Trust Wallet has <strong style="color:#fff">two separate network settings</strong> that can show different things at the same time:</p>
         <p style="margin-top:10px">• <strong style="color:#fff">Portfolio view</strong> (the main wallet screen) — shows your tokens across whatever network you're viewing. You can flip between Ethereum and Lightchain here without affecting anything else.</p>
@@ -610,7 +626,7 @@
       </div>
 
       <!-- Bridge first (most-needed for Lightchain) -->
-      <div class="safe-banner" style="border-color:rgba(0,212,255,0.35)" id="buylcaiBridgeSection">
+      <div class="safe-banner" style="border-color:rgba(var(--brand-rgb),0.35)" id="buylcaiBridgeSection">
         <div class="safe-banner-title" id="buylcaiBridgeTitle">🌉 Buy & Bridge, or bridge what you already hold</div>
         <div id="buylcaiBridgeBody"><p><strong style="color:#fff">Two ways, same official site.</strong> Open only <a href="https://bridge.lightchain.ai/" target="_blank" rel="noopener" style="color:var(--cyan)">bridge.lightchain.ai</a> and bookmark it. The page has two choices.</p>
 <p style="margin-top:10px"><strong style="color:#fff">Buy &amp; Bridge</strong> is the quick path when you have ETH on Ethereum. One transaction swaps ETH for LCAI and delivers <strong style="color:#fff">native LCAI</strong> on Lightchain Mainnet (9200). You never have to open a second site.</p>
@@ -704,7 +720,7 @@
       <p id="freeLineTips" style="font-size:18px;color:var(--text);margin:0 0 16px">OrcaGuard is free. You never pay and never need a wallet to use it.</p>
 
       <!-- WALLET CONNECTION -->
-      <div class="info-card" style="border-color:rgba(0,212,255,0.2)">
+      <div class="info-card" style="border-color:rgba(var(--brand-rgb),0.2)">
         <div class="info-card-title" id="tipsWalletTitle">🔌 Can't Connect Your Wallet to a Lightchain Site?</div>
         <p id="tipsWalletIntro">This is one of the most common issues, especially on mobile. Desktop browsers handle wallet connections differently than phones, and some sites don't support all methods equally.</p>
         <div id="tipsWalletContent" style="display:grid;gap:10px;margin-top:14px">
@@ -732,7 +748,7 @@
       </div>
 
       <!-- GAS FEES -->
-      <div class="info-card" style="border-color:rgba(255,170,0,0.2)">
+      <div class="info-card" style="border-color:rgba(var(--warn-rgb),0.2)">
         <div class="info-card-title" id="tipsGasTitle">⛽ Understanding Gas Fees</div>
         <p id="tipsGasIntro">Gas is the fee you pay to the network to process your transaction. Think of it like a tip to the validators who keep the network running. On Ethereum, gas is paid in ETH — and it can get expensive.</p>
         <div id="tipsGasContent" style="display:grid;gap:10px;margin-top:14px">
@@ -756,7 +772,7 @@
       </div>
 
       <!-- SLIPPAGE -->
-      <div class="info-card" style="border-color:rgba(0,230,118,0.2)">
+      <div class="info-card" style="border-color:rgba(var(--brand-rgb),0.2)">
         <div class="info-card-title" id="tipsSlippageTitle">📊 What Is Slippage — and How to Set It</div>
         <p id="tipsSlippageIntro">Slippage is the difference between the price you expect to pay and the price you actually pay when your transaction goes through. Crypto prices move constantly, so by the time your transaction is confirmed, the price may have shifted slightly.</p>
         <div id="tipsSlippageContent" style="display:grid;gap:10px;margin-top:14px">
@@ -807,7 +823,7 @@
       </div>
 
       <!-- TRANSACTION SAFETY -->
-      <div class="info-card" style="border-color:rgba(255,68,68,0.2)">
+      <div class="info-card" style="border-color:rgba(var(--danger-rgb),0.2)">
         <div class="info-card-title" id="tipsTxTitle">📋 Before You Sign Any Transaction — Read This</div>
         <p id="tipsTxIntro">Every transaction your wallet asks you to sign is a request to do something with your money or permissions. Most wallet drains happen because someone signed something without understanding what it was.</p>
         <div id="tipsTxContent" style="display:grid;gap:10px;margin-top:14px">
@@ -820,18 +836,18 @@
               • The destination address matches what you expect
             </div>
           </div>
-          <div style="background:rgba(255,68,68,0.07);border-radius:10px;padding:14px 16px;border:1px solid rgba(255,68,68,0.2)">
+          <div style="background:rgba(var(--danger-rgb),0.07);border-radius:10px;padding:14px 16px;border:1px solid rgba(var(--danger-rgb),0.2)">
             <div style="font-weight:700;color:var(--red);margin-bottom:6px;font-size:18px">🚨 Stop and don't sign if you see any of these</div>
-            <div style="font-size:18px;color:#cc9999;line-height:1.7">
+            <div style="font-size:18px;color:var(--danger-text);line-height:1.7">
               • The approval amount says "unlimited" or shows a huge number (115792089...)<br>
               • The transaction popped up without you clicking anything<br>
-              • It's asking you to <strong style="color:#ff8888">setApprovalForAll</strong> (gives complete control of your NFTs)<br>
+              • It's asking you to <strong style="color:var(--red)">setApprovalForAll</strong> (gives complete control of your NFTs)<br>
               • The gas fee is extremely high for something that should be simple<br>
               • The site URL has anything suspicious — even one wrong character<br>
               • Someone told you to approve this in a chat message or DM
             </div>
           </div>
-          <div style="background:rgba(255,170,0,0.07);border-radius:10px;padding:14px 16px;border:1px solid rgba(255,170,0,0.2)">
+          <div style="background:rgba(var(--warn-rgb),0.07);border-radius:10px;padding:14px 16px;border:1px solid rgba(var(--warn-rgb),0.2)">
             <div style="font-weight:700;color:var(--yellow);margin-bottom:6px;font-size:18px">⚠️ What "Approve" and "Permit" really mean</div>
             <p style="font-size:18px;color:#bb9955;line-height:1.7;margin:0">These give a smart contract permission to spend your tokens. Legitimate DeFi apps (like Uniswap) need a one-time approval before a swap — that's normal. But always set the approval amount to just what you need for that transaction, not unlimited. After the trade, that approval stays active forever unless you revoke it.</p>
           </div>
@@ -878,13 +894,13 @@
         <div class="result-box" id="breachResult" style="display:none"></div>
       </div>
 
-      <div class="info-card" style="border-color:rgba(0,212,255,0.25);background:rgba(0,212,255,0.04)">
+      <div class="info-card" style="border-color:rgba(var(--brand-rgb),0.25);background:rgba(var(--brand-rgb),0.04)">
         <div class="info-card-title" id="breachAboutTitle">🌐 About Have I Been Pwned</div>
         <div id="breachAboutBody"><p>Have I Been Pwned is a free service run by respected security researcher Troy Hunt. It aggregates billions of records from hundreds of real-world data breaches — including leaked passwords, email addresses, and personal data from hacked databases around the world.</p>
         <p style="margin-top:8px">If your email shows up in a breach, <strong style="color:#fff">change that password immediately</strong> — and anywhere else you've reused it. Password reuse is one of the most dangerous habits in online security.</p></div>
       </div>
 
-      <div class="info-card" style="border-color:rgba(255,170,0,0.25);background:rgba(255,170,0,0.04)">
+      <div class="info-card" style="border-color:rgba(var(--warn-rgb),0.25);background:rgba(var(--warn-rgb),0.04)">
         <div class="info-card-title" id="breachActionTitle">⚠️ What to do if you're in a breach</div>
         <div id="breachActionBody" style="display:grid;gap:10px;margin-top:12px">
           <div style="background:rgba(0,0,0,0.2);border-radius:10px;padding:14px 16px">
@@ -930,12 +946,12 @@ I'll give you a straight answer in plain English. 🛡️</div>
     </div>
 
 <div style="text-align:center;padding:8px;padding-bottom:72px;font-size:18px;">
-  <a href="#" onclick="applyI18n();document.getElementById('orca-terms-overlay').style.display='flex';return false;" style="color:#4a6080;text-decoration:none;"><span id="footerTerms">📋 Terms &amp; Disclaimer</span></a>
+  <a href="#" onclick="applyI18n();document.getElementById('orca-terms-overlay').style.display='flex';return false;" style="color:var(--muted);text-decoration:none;"><span id="footerTerms">📋 Terms &amp; Disclaimer</span></a>
 </div>
 
 <!-- ── ORCA POD LINK ── -->
 <div style="text-align:center;padding:16px 20px;border-top:1px solid rgba(255,255,255,0.07);">
-  <a href="https://keiko-dev-lcai.github.io/orcapod/" target="_blank" style="color:#7ec8e3;font-size:18px;text-decoration:none;font-weight:600;letter-spacing:.02em;"><span id="footerPod">🐬 Other Orca dApps →</span></a>
+  <a href="https://keiko-dev-lcai.github.io/orcapod/" target="_blank" style="color:var(--cyan);font-size:18px;text-decoration:none;font-weight:600;letter-spacing:.02em;"><span id="footerPod">🐬 Other Orca dApps →</span></a>
 </div>
 <div style="text-align:center;padding:8px 16px 16px;font-size:18px;"><span id="footerContact" style="opacity:0.5">Questions or ideas?</span> <a href="https://x.com/KeikoDevLCAI" target="_blank" rel="noopener" style="color:var(--cyan);font-weight:600;text-decoration:none;"><span id="footerContactLink">Contact on X @KeikoDevLCAI</span></a></div>
 
@@ -1119,13 +1135,13 @@ async function checkServerHealth() {
     const r = await fetch(BACKEND_URL + '/api/health');
     const d = await r.json();
     badge.textContent = t('server_online');
-    badge.style.background = 'rgba(0,230,118,0.1)';
-    badge.style.borderColor = 'rgba(0,230,118,0.3)';
+    badge.style.background = 'rgba(var(--brand-rgb),0.1)';
+    badge.style.borderColor = 'rgba(var(--brand-rgb),0.3)';
     badge.style.color = 'var(--green)';
   } catch (e) {
     badge.textContent = t('server_offline');
-    badge.style.background = 'rgba(255,68,68,0.1)';
-    badge.style.borderColor = 'rgba(255,68,68,0.3)';
+    badge.style.background = 'rgba(var(--danger-rgb),0.1)';
+    badge.style.borderColor = 'rgba(var(--danger-rgb),0.3)';
     badge.style.color = 'var(--red)';
   }
 }
@@ -1930,8 +1946,8 @@ function showAuditReport(info) {
   checksEl.innerHTML = checks.map(c => {
     const fact = c.fact === true;
     const icon  = fact ? '' : (c.ok === null ? '🔗' : (c.ok ? '✅' : '⚠️'));
-    const color = fact ? 'rgba(255,255,255,0.04)' : (c.ok === null ? 'rgba(0,212,255,0.08)' : (c.ok ? 'rgba(0,230,118,0.07)' : 'rgba(255,170,0,0.07)'));
-    const border= fact ? 'rgba(255,255,255,0.12)' : (c.ok === null ? 'rgba(0,212,255,0.2)' : (c.ok ? 'rgba(0,230,118,0.25)' : 'rgba(255,170,0,0.3)'));
+    const color = fact ? 'rgba(255,255,255,0.04)' : (c.ok === null ? 'rgba(var(--brand-rgb),0.08)' : (c.ok ? 'rgba(var(--safe-rgb),0.07)' : 'rgba(var(--warn-rgb),0.07)'));
+    const border= fact ? 'rgba(255,255,255,0.12)' : (c.ok === null ? 'rgba(var(--brand-rgb),0.2)' : (c.ok ? 'rgba(var(--safe-rgb),0.25)' : 'rgba(var(--warn-rgb),0.3)'));
     const mark = icon ? '<span style="font-size:18px;flex-shrink:0">' + icon + '</span>' : '';
     return '<div style="background:' + color + ';border:1px solid ' + border + ';border-radius:10px;padding:14px 16px;font-size:18px;display:flex;gap:12px;align-items:flex-start">' + mark + '<span style="line-height:1.6">' + esc(c.text) + '</span></div>';
   }).join('');
@@ -2104,8 +2120,8 @@ function _renderTokenCards(tokens, emptyMsg) {
     const chain = tok.chain ? ('[' + esc(tok.chain) + '] ') : '';
     const bal = tok.balance != null ? esc(_fmtTokenBal(tok.balance)) + ' ' : '';
     const badge = tok.knownSafe
-      ? '<span style="color:var(--green);font-size:14px;font-weight:700"> · known safe</span>'
-      : (tok.suspicious ? '<span style="color:#ff8888;font-size:14px;font-weight:700"> · review name</span>' : '');
+      ? '<span style="color:var(--safe);font-size:14px;font-weight:700"> · known safe</span>'
+      : (tok.suspicious ? '<span style="color:var(--red);font-size:14px;font-weight:700"> · review name</span>' : '');
     return '<div style="background:rgba(255,255,255,0.04);border:1px solid var(--border);border-radius:10px;padding:12px 14px">' +
       '<div style="font-weight:700;color:#fff;font-size:18px">' + bal + sym + badge + '</div>' +
       '<div style="font-size:15px;color:var(--muted);margin-top:4px">' + chain + name + '</div>' +
@@ -2232,8 +2248,8 @@ function _renderFlaggedTokens(tokens, withBorder) {
   if (!tokens || !tokens.length) return '';
   return '<div style="display:grid;gap:8px;margin-top:10px">' +
     tokens.map(tok =>
-      '<div style="background:rgba(255,68,68,0.07);border:1px solid rgba(255,68,68,0.25);border-radius:8px;padding:12px 14px">' +
-      '<div style="font-weight:700;color:#ff8888;font-size:18px">⚠️ [' + esc(tok.chain || '?') + '] ' + esc(makerText(tok.name || '?')) + ' (' + esc(makerText(tok.symbol || '?')) + ')</div>' +
+      '<div style="background:rgba(var(--danger-rgb),0.07);border:1px solid rgba(var(--danger-rgb),0.25);border-radius:8px;padding:12px 14px">' +
+      '<div style="font-weight:700;color:var(--red);font-size:18px">⚠️ [' + esc(tok.chain || '?') + '] ' + esc(makerText(tok.name || '?')) + ' (' + esc(makerText(tok.symbol || '?')) + ')</div>' +
       '<div style="font-size:18px;color:var(--muted);margin-top:4px;font-family:monospace;word-break:break-all">' + esc(tok.contract || '') + '</div>' +
       '</div>'
     ).join('') +
@@ -2273,19 +2289,19 @@ function _renderScanResult(aiText, data) {
   const tokens  = data.tokens || [];
 
   if (total === 0) {
-    return '<div style="background:rgba(0,230,118,0.07);border:1px solid rgba(0,230,118,0.25);border-radius:10px;padding:16px 18px;font-size:18px;color:#88bb99;margin-top:8px">' + t('msg_scan_no_tokens') + '</div>';
+    return '<div style="background:rgba(var(--safe-rgb),0.07);border:1px solid rgba(var(--safe-rgb),0.25);border-radius:10px;padding:16px 18px;font-size:18px;color:var(--text);margin-top:8px">' + t('msg_scan_no_tokens') + '</div>';
   }
 
   if (!flagged.length) {
-    return '<div style="background:rgba(0,230,118,0.07);border:1px solid rgba(0,230,118,0.25);border-radius:10px;padding:16px 18px;font-size:18px;line-height:1.6;margin-top:8px">' +
-      '<div style="font-weight:700;color:var(--green);margin-bottom:6px">' + t('msg_scan_clean_title') + '</div>' +
-      '<div style="color:#88bb99">' + esc(msg || t('msg_scan_clean', {total: total})) + '</div>' +
+    return '<div style="background:rgba(var(--safe-rgb),0.07);border:1px solid rgba(var(--safe-rgb),0.25);border-radius:10px;padding:16px 18px;font-size:18px;line-height:1.6;margin-top:8px">' +
+      '<div style="font-weight:700;color:var(--safe);margin-bottom:6px">' + t('msg_scan_clean_title') + '</div>' +
+      '<div style="color:var(--text)">' + esc(msg || t('msg_scan_clean', {total: total})) + '</div>' +
       _renderAllTokensList(tokens) +
       '</div>';
   }
 
-  let html = '<div style="background:rgba(255,68,68,0.07);border:1px solid rgba(255,68,68,0.3);border-radius:10px;padding:16px 18px;margin-top:8px">' +
-    '<div style="font-weight:700;color:#ff6666;font-size:18px;margin-bottom:8px">' + t('msg_scan_found', {flagged: flagged.length, total: total}) + '</div>';
+  let html = '<div style="background:rgba(var(--danger-rgb),0.07);border:1px solid rgba(var(--danger-rgb),0.3);border-radius:10px;padding:16px 18px;margin-top:8px">' +
+    '<div style="font-weight:700;color:var(--red);font-size:18px;margin-bottom:8px">' + t('msg_scan_found', {flagged: flagged.length, total: total}) + '</div>';
 
   if (aiText) {
     html += '<div class="ai-answer-slot"></div>';
@@ -2293,7 +2309,7 @@ function _renderScanResult(aiText, data) {
 
   html += _renderFlaggedTokens(flagged, false);
   html += _renderAllTokensList(tokens.filter(function (t) { return !t.suspicious; }));
-  html += '<div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,68,68,0.2);font-size:18px;color:#cc8888;line-height:1.6">' + t('msg_scan_warning') + '</div>';
+  html += '<div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(var(--danger-rgb),0.2);font-size:18px;color:var(--danger-text);line-height:1.6">' + t('msg_scan_warning') + '</div>';
   html += '</div>';
 
   return html;
@@ -2542,44 +2558,44 @@ showPage('home');
 </div>
 
 <div id="orca-terms-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.75);z-index:9999;align-items:center;justify-content:center;padding:16px;" onclick="if(event.target===this)document.getElementById('orca-terms-overlay').style.display='none'">
-  <div style="background:#0d1b2a;border-radius:16px;max-width:600px;width:100%;max-height:88vh;display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(0,212,255,0.2);">
+  <div style="background:var(--surface);border-radius:16px;max-width:600px;width:100%;max-height:88vh;display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(var(--brand-rgb),0.2);">
     <div style="padding:18px 22px;border-bottom:1px solid rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">
-      <span style="font-size:18px;font-weight:700;color:#e0eaf5;" id="termsModalTitle">📋 Terms &amp; Disclaimer</span>
-      <button onclick="document.getElementById('orca-terms-overlay').style.display='none'" style="background:#1a2e3f;border:none;color:#8fa8c0;width:32px;height:32px;border-radius:8px;cursor:pointer;font-size:18px;line-height:1;">✕</button>
+      <span style="font-size:18px;font-weight:700;color:var(--text);" id="termsModalTitle">📋 Terms &amp; Disclaimer</span>
+      <button onclick="document.getElementById('orca-terms-overlay').style.display='none'" style="background:var(--raised);border:none;color:var(--muted);width:32px;height:32px;border-radius:8px;cursor:pointer;font-size:18px;line-height:1;">✕</button>
     </div>
-    <div style="overflow-y:auto;padding:20px 22px;font-size:18px;color:#8fa8c0;line-height:1.75;display:flex;flex-direction:column;gap:14px;">
-      <p id="freeLineTerms" style="font-size:18px;color:#e0eaf5;margin:0">OrcaGuard is free. You never pay and never need a wallet to use it.</p>
-      <p style="font-size:18px;color:#4a6080;" id="termsUpdated">Last updated: December 2026 &nbsp;·&nbsp; OrcaGuard — Built on Lightchain</p>
+    <div style="overflow-y:auto;padding:20px 22px;font-size:18px;color:var(--muted);line-height:1.75;display:flex;flex-direction:column;gap:14px;">
+      <p id="freeLineTerms" style="font-size:18px;color:var(--text);margin:0">OrcaGuard is free. You never pay and never need a wallet to use it.</p>
+      <p style="font-size:18px;color:var(--muted);" id="termsUpdated">Last updated: December 2026 &nbsp;·&nbsp; OrcaGuard — Built on Lightchain</p>
 
-      <div><div style="font-size:18px;font-weight:700;color:#e0eaf5;margin-bottom:5px;" id="termsS1Title">1. What OrcaGuard Is</div>
+      <div><div style="font-size:18px;font-weight:700;color:var(--text);margin-bottom:5px;" id="termsS1Title">1. What OrcaGuard Is</div>
       <p id="termsS1Body">OrcaGuard is a free security awareness and research tool for the Lightchain blockchain community. It is operated by an individual developer and provided as-is. It is not a professional cybersecurity firm, law enforcement agency, or licensed security service.</p></div>
       <div style="height:1px;background:rgba(255,255,255,0.07);"></div>
 
-      <div><div style="font-size:18px;font-weight:700;color:#e0eaf5;margin-bottom:5px;" id="termsS2Title">2. For Informational Purposes Only</div>
+      <div><div style="font-size:18px;font-weight:700;color:var(--text);margin-bottom:5px;" id="termsS2Title">2. For Informational Purposes Only</div>
       <p id="termsS2Body">All analysis results, risk ratings, scam warnings, contract reviews, and security information provided by OrcaGuard are for general informational and educational purposes only. Results do not constitute professional security, legal, or financial advice. Do not make security or investment decisions based solely on this tool.</p></div>
       <div style="height:1px;background:rgba(255,255,255,0.07);"></div>
 
-      <div><div style="font-size:18px;font-weight:700;color:#e0eaf5;margin-bottom:5px;" id="termsS3Title">3. AI Responses &amp; Analysis Accuracy</div>
+      <div><div style="font-size:18px;font-weight:700;color:var(--text);margin-bottom:5px;" id="termsS3Title">3. AI Responses &amp; Analysis Accuracy</div>
       <p id="termsS3Body">AI-generated analysis may be inaccurate, incomplete, or outdated. Smart contract analysis may miss vulnerabilities. Website and wallet checks rely on third-party data sources that may be incomplete. The operator makes no representations about the accuracy or completeness of any analysis result.</p></div>
       <div style="height:1px;background:rgba(255,255,255,0.07);"></div>
 
-      <div><div style="font-size:18px;font-weight:700;color:#e0eaf5;margin-bottom:5px;" id="termsS4Title">4. No Warranty — Service Provided AS-IS</div>
+      <div><div style="font-size:18px;font-weight:700;color:var(--text);margin-bottom:5px;" id="termsS4Title">4. No Warranty — Service Provided AS-IS</div>
       <p id="termsS4Body">THIS SERVICE IS PROVIDED "AS IS" AND "AS AVAILABLE" WITHOUT WARRANTY OF ANY KIND. THE OPERATOR DOES NOT WARRANT THAT ANALYSIS RESULTS ARE ACCURATE, COMPLETE, OR FREE FROM ERROR. THIS TOOL DOES NOT GUARANTEE THE SAFETY OF ANY CONTRACT, WALLET, OR WEBSITE.</p></div>
       <div style="height:1px;background:rgba(255,255,255,0.07);"></div>
 
-      <div><div style="font-size:18px;font-weight:700;color:#e0eaf5;margin-bottom:5px;" id="termsS5Title">5. Limitation of Liability</div>
+      <div><div style="font-size:18px;font-weight:700;color:var(--text);margin-bottom:5px;" id="termsS5Title">5. Limitation of Liability</div>
       <p id="termsS5Body">TO THE FULLEST EXTENT PERMITTED BY LAW, THE OPERATOR SHALL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, OR PUNITIVE DAMAGES ARISING FROM YOUR USE OF THIS SERVICE OR RELIANCE ON ITS ANALYSIS, INCLUDING BUT NOT LIMITED TO FINANCIAL LOSSES, HACKING, UNAUTHORIZED ACCESS, OR DECISIONS MADE BASED ON TOOL OUTPUT. YOUR USE OF ORCAGUARD IS ENTIRELY AT YOUR OWN RISK.</p></div>
       <div style="height:1px;background:rgba(255,255,255,0.07);"></div>
 
-      <div><div style="font-size:18px;font-weight:700;color:#e0eaf5;margin-bottom:5px;" id="termsS6Title">6. Service May Change or Stop</div>
+      <div><div style="font-size:18px;font-weight:700;color:var(--text);margin-bottom:5px;" id="termsS6Title">6. Service May Change or Stop</div>
       <p id="termsS6Body">OrcaGuard may be modified, suspended, or permanently discontinued at any time without notice. Answers can stop when the network is busy or offline. That is outside the operator's control.</p></div>
     </div>
     <div style="padding:14px 22px;border-top:1px solid rgba(255,255,255,0.08);flex-shrink:0;">
-      <button onclick="document.getElementById('orca-terms-overlay').style.display='none'" id="termsCloseBtn" style="width:100%;padding:13px;background:#00d4ff;color:#0a0f1a;border:none;border-radius:10px;font-size:18px;font-weight:700;cursor:pointer;">Close</button>
+      <button onclick="document.getElementById('orca-terms-overlay').style.display='none'" id="termsCloseBtn" style="width:100%;padding:13px;background:var(--fill);color:var(--on-fill);border:none;border-radius:10px;font-size:18px;font-weight:700;cursor:pointer;">Close</button>
     </div>
   </div>
 </div>
-<div id="_dctoast" style="display:none;position:fixed;bottom:24px;right:24px;background:#6c47ff;color:#fff;padding:10px 18px;border-radius:8px;font-size:18px;z-index:9999;box-shadow:0 2px 16px rgba(0,0,0,.4);"><span id="toastCopiedText">Opens X @KeikoDevLCAI</span></div>
+<div id="_dctoast" style="display:none;position:fixed;bottom:24px;right:24px;background:var(--fill);color:var(--on-fill);padding:10px 18px;border-radius:8px;font-size:18px;z-index:9999;box-shadow:0 2px 16px rgba(0,0,0,.4);"><span id="toastCopiedText">Opens X @KeikoDevLCAI</span></div>
 <script>
 applyI18n();
 </script>

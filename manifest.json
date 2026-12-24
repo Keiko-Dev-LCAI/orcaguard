@@ -4,8 +4,8 @@
   "description": "Crypto Safety Assistant \u2014 check contracts, URLs, and wallets",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0a0f1a",
-  "theme_color": "#00d4ff",
+  "background_color": "#14152C",
+  "theme_color": "#14152C",
   "icons": [
     {
       "src": "icon-192.png",
